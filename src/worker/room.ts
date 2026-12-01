@@ -754,6 +754,11 @@ export class DiagramRoom extends DurableObject<Env> {
       mermaidResultSchema,
     );
 
+    return this.importMermaidElements(elements);
+  }
+
+  private async importMermaidElements(elements: MermaidResult["elements"]) {
+    // Take the undo snapshot only after the tab has converted the source successfully.
     const snap = await this.snapshot("before mermaid import", "auto");
     const scene = new Scene(this.els.values());
     const added = scene.addForeign(elements, "agent");

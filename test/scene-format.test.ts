@@ -417,7 +417,7 @@ describe("addForeign / restoreTo", () => {
     expect(s.resolve("a").version).toBeGreaterThan(vBefore);
   });
 
-  it("survives a JSON round-trip (the R2 snapshot path)", () => {
+  it("survives a JSON round-trip (the R2 snapshot path)", async () => {
     const s = build([
       { op: "add_node", ref: "a", label: "A" },
       { op: "add_node", ref: "b", label: "B" },
@@ -425,7 +425,7 @@ describe("addForeign / restoreTo", () => {
       { op: "add_note", text: "n" },
     ]);
 
-    const raw = storedElementsSchema.parse(JSON.parse(JSON.stringify(s.live())));
+    const raw = storedElementsSchema.parse(await Response.json(s.live()).json());
     const copy = new Scene(raw);
     expect(graphView(copy)).toEqual(graphView(s));
   });

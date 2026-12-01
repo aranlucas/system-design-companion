@@ -2,7 +2,7 @@ import { exportScene, Sidebar } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useChat } from "@ai-sdk/react";
 import { LoginWithChatGPT } from "@opencoredev/loginwithchatgpt-react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { z } from "zod/mini";
 import { getJson } from "./queries.ts";
@@ -60,24 +60,12 @@ function isSession(value: unknown): value is SessionResponse {
   return sessionSchema.safeParse(value).success;
 }
 
-export function InterviewerPanel({ api, id, diagramKey, loaded, offline }: InterviewerPanelProps) {
+function useInterviewChat({
+  api,
+  id,
+  diagramKey,
+}: Pick<InterviewerPanelProps, "api" | "id" | "diagramKey">) {
   const queryClient = useQueryClient();
-  const [running, setRunning] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [pendingChange, setPendingChange] = useState(false);
-  const baseline = useRef<CanvasObservation>(new Map());
-  const lastChanges = useRef("Interview started. Read the current whiteboard.");
-  const lastQuestionAt = useRef(0);
-  const conversationEnd = useRef<HTMLDivElement>(null);
-
-  const session = useQuery({
-    queryKey: ["chatgpt-session"],
-    queryFn: ({ signal }) => getJson<SessionResponse>("/api/chatgpt/session", signal, isSession),
-    refetchInterval: 10_000,
-    retry: false,
-  });
-
-  const connected = session.data?.status === "authenticated";
 
   const transport = useMemo(
     () =>
@@ -140,9 +128,76 @@ export function InterviewerPanel({ api, id, diagramKey, loaded, offline }: Inter
     [id, diagramKey, queryClient, api],
   );
 
-  const { messages, sendMessage, status, stop, error, regenerate } = useChat<InterviewMessage>({
-    transport,
+  return useChat<InterviewMessage>({ transport });
+}
+
+interface CanvasWatchOptions {
+  api: ExcalidrawImperativeAPI;
+  initial: CanvasObservation;
+  delay: () => number;
+  onPending: () => void;
+  onIdle: () => boolean;
+}
+
+function watchCanvasEdits({ api, initial, delay, onPending, onIdle }: CanvasWatchOptions) {
+  let observed = initial;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const evaluate = () => {
+    const state = api.getAppState();
+
+    if (
+      document.hidden ||
+      state.editingTextElement ||
+      state.isResizing ||
+      state.isRotating ||
+      !onIdle()
+    ) {
+      timer = setTimeout(evaluate, IDLE_MS);
+    }
+  };
+
+  const schedule = () => {
+    const latest = observeCanvas(api.getSceneElements());
+
+    if (!hasCanvasChanges(canvasChanges(observed, latest))) {
+      return;
+    }
+
+    observed = latest;
+    onPending();
+    clearTimeout(timer);
+    timer = setTimeout(evaluate, delay());
+  };
+
+  const unsubscribe = api.onChange(schedule);
+  schedule();
+
+  return () => {
+    unsubscribe();
+    clearTimeout(timer);
+  };
+}
+
+function useInterview(props: InterviewerPanelProps) {
+  const { api, loaded, offline } = props;
+  const queryClient = useQueryClient();
+  const [running, setRunning] = useState(false);
+  const [pendingChange, setPendingChange] = useState(false);
+  const baseline = useRef<CanvasObservation>(new Map());
+  const lastChanges = useRef("Interview started. Read the current whiteboard.");
+  const lastQuestionAt = useRef(0);
+
+  const session = useQuery({
+    queryKey: ["chatgpt-session"],
+    queryFn: ({ signal }) => getJson<SessionResponse>("/api/chatgpt/session", signal, isSession),
+    refetchInterval: 10_000,
+    retry: false,
   });
+
+  const connected = session.data?.status === "authenticated";
+
+  const { messages, sendMessage, status, stop, error, regenerate } = useInterviewChat(props);
 
   const loginFetch = useCallback<typeof fetch>(
     async (input, init) => {
@@ -165,97 +220,59 @@ export function InterviewerPanel({ api, id, diagramKey, loaded, offline }: Inter
 
   const busy = status === "submitted" || status === "streaming";
 
-  const automatic = useMutation({
-    mutationFn: (changes: string) =>
-      sendMessage(
-        {
-          text: messages.length
-            ? "I updated the whiteboard."
-            : "Start the system-design interview with me.",
-          metadata: { automatic: true },
-        },
-        { body: { model: INTERVIEW_MODEL, changes } satisfies InterviewRequest },
-      ),
-  });
+  const askAutomatically = (changes: string) => {
+    sendMessage(
+      {
+        text: messages.length
+          ? "I updated the whiteboard."
+          : "Start the system-design interview with me.",
+        metadata: { automatic: true },
+      },
+      { body: { model: INTERVIEW_MODEL, changes } satisfies InterviewRequest },
+    ).catch(() => {});
+  };
 
-  const askAfterChange = useEffectEvent((changes: string) => automatic.mutate(changes));
-  const canAsk = useEffectEvent(() => !busy);
+  const askWhenIdle = useEffectEvent(() => {
+    if (!api || busy) {
+      return false;
+    }
+
+    const latest = observeCanvas(api.getSceneElements());
+    const changes = canvasChanges(baseline.current, latest);
+
+    if (!hasCanvasChanges(changes)) {
+      setPendingChange(false);
+
+      return true;
+    }
+
+    const summary = JSON.stringify(changes);
+    lastChanges.current =
+      summary.length <= 32_000
+        ? summary
+        : "Many elements changed. Compare the current scene with the previous conversation.";
+    baseline.current = latest;
+    lastQuestionAt.current = Date.now();
+    setPendingChange(false);
+    askAutomatically(lastChanges.current);
+
+    return true;
+  });
 
   useEffect(() => {
     if (!api || !running || !connected || !loaded || offline || error) {
       return;
     }
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let observed = observeCanvas(api.getSceneElements());
-
-    const evaluate = () => {
-      if (
-        !canAsk() ||
-        document.hidden ||
-        api.getAppState().editingTextElement ||
-        api.getAppState().isResizing ||
-        api.getAppState().isRotating
-      ) {
-        timer = setTimeout(evaluate, IDLE_MS);
-
-        return;
-      }
-
-      const latest = observeCanvas(api.getSceneElements());
-      const changes = canvasChanges(baseline.current, latest);
-
-      if (!hasCanvasChanges(changes)) {
-        setPendingChange(false);
-
-        return;
-      }
-
-      const summary = JSON.stringify(changes);
-      lastChanges.current =
-        summary.length <= 32_000
-          ? summary
-          : "Many elements changed. Compare the current scene with the previous conversation.";
-      baseline.current = latest;
-      lastQuestionAt.current = Date.now();
-      setPendingChange(false);
-      askAfterChange(lastChanges.current);
-    };
-
-    const schedule = () => {
-      const latest = observeCanvas(api.getSceneElements());
-
-      if (!hasCanvasChanges(canvasChanges(observed, latest))) {
-        return;
-      }
-
-      observed = latest;
-      setPendingChange(true);
-      clearTimeout(timer);
-      timer = setTimeout(
-        evaluate,
+    return watchCanvasEdits({
+      api,
+      initial: baseline.current,
+      delay: () =>
         Math.max(IDLE_MS, lastQuestionAt.current + MIN_QUESTION_INTERVAL_MS - Date.now()),
-      );
-    };
-
-    const unsubscribe = api.onChange(schedule);
-
-    if (hasCanvasChanges(canvasChanges(baseline.current, observed))) {
-      setPendingChange(true);
-      timer = setTimeout(
-        evaluate,
-        Math.max(IDLE_MS, lastQuestionAt.current + MIN_QUESTION_INTERVAL_MS - Date.now()),
-      );
-    }
-
-    return () => {
-      clearTimeout(timer);
-      unsubscribe();
-    };
+      onPending: () => setPendingChange(true),
+      onIdle: () => askWhenIdle(),
+    });
   }, [api, running, connected, loaded, offline, error]);
-  useEffect(() => {
-    conversationEnd.current?.scrollIntoView({ block: "nearest" });
-  }, [messages, status]);
   useEffect(
     () => () => {
       stop().catch(() => {});
@@ -280,9 +297,123 @@ export function InterviewerPanel({ api, id, diagramKey, loaded, offline }: Inter
       baseline.current = observeCanvas(api.getSceneElements());
       lastChanges.current = "Interview started. Read the current whiteboard.";
       lastQuestionAt.current = Date.now();
-      automatic.mutate(lastChanges.current);
+      askAutomatically(lastChanges.current);
     }
   };
+
+  const answer = (text: string) => {
+    lastChanges.current = "Candidate answered. Read the current whiteboard before responding.";
+
+    if (api) {
+      const latest = observeCanvas(api.getSceneElements());
+      const summary = JSON.stringify(canvasChanges(baseline.current, latest));
+      lastChanges.current = summary.length <= 32_000 ? summary : lastChanges.current;
+      baseline.current = latest;
+      lastQuestionAt.current = Date.now();
+      setPendingChange(false);
+    }
+
+    sendMessage(
+      { text },
+      {
+        body: {
+          model: INTERVIEW_MODEL,
+          changes: lastChanges.current,
+        } satisfies InterviewRequest,
+      },
+    ).catch(() => {});
+  };
+
+  const retry = () => {
+    regenerate({
+      body: {
+        model: INTERVIEW_MODEL,
+        changes: lastChanges.current,
+      } satisfies InterviewRequest,
+    }).catch(() => {});
+  };
+
+  return {
+    messages,
+    status,
+    error,
+    busy,
+    running,
+    pendingChange,
+    connected,
+    session,
+    loginFetch,
+    pause,
+    start,
+    answer,
+    retry,
+  };
+}
+
+function InterviewConversation({
+  messages,
+  status,
+}: Pick<ReturnType<typeof useInterview>, "messages" | "status">) {
+  const conversationEnd = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    conversationEnd.current?.scrollIntoView({ block: "nearest" });
+  }, [messages, status]);
+
+  return (
+    <div className="interviewer-conversation" role="log" aria-label="Interview conversation">
+      {messages.map((message) =>
+        message.metadata?.automatic ? null : (
+          <article
+            key={message.id}
+            className={`interviewer-message interviewer-message-${message.role}`}
+          >
+            <strong>{message.role === "assistant" ? "Interviewer" : "You"}</strong>
+            <p>
+              {message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")}
+            </p>
+          </article>
+        ),
+      )}
+      <div ref={conversationEnd} />
+    </div>
+  );
+}
+
+interface InterviewControlsProps {
+  interview: ReturnType<typeof useInterview>;
+  loaded: boolean;
+  offline: boolean;
+}
+
+function InterviewControls({ interview, loaded, offline }: InterviewControlsProps) {
+  const { running, pause, start, messages, busy, pendingChange } = interview;
+
+  return (
+    <>
+      <p className="muted">Model: {INTERVIEW_MODEL}</p>
+      <button type="button" onClick={running ? pause : start} disabled={!loaded || offline}>
+        {running ? "Pause interviewer" : messages.length ? "Resume interview" : "Start interview"}
+      </button>
+      <output className="muted" aria-live="polite">
+        {offline
+          ? "Waiting for canvas connection…"
+          : busy
+            ? "Interviewer is thinking…"
+            : running
+              ? pendingChange
+                ? "Following your changes…"
+                : "Watching the whiteboard"
+              : "Paused · draw at your own pace"}
+      </output>
+    </>
+  );
+}
+
+export function InterviewerPanel(props: InterviewerPanelProps) {
+  const interview = useInterview(props);
+  const { pause, connected, loginFetch, session, error, busy, retry, answer } = interview;
+  const { loaded, offline } = props;
+  const [draft, setDraft] = useState("");
 
   return (
     <Sidebar
@@ -313,62 +444,12 @@ export function InterviewerPanel({ api, id, diagramKey, loaded, offline }: Inter
           }}
         />
         {session.error && <p role="alert">{session.error.message}</p>}
-        {connected && (
-          <>
-            <p className="muted">Model: {INTERVIEW_MODEL}</p>
-            <button type="button" onClick={running ? pause : start} disabled={!loaded || offline}>
-              {running
-                ? "Pause interviewer"
-                : messages.length
-                  ? "Resume interview"
-                  : "Start interview"}
-            </button>
-            <output className="muted" aria-live="polite">
-              {offline
-                ? "Waiting for canvas connection…"
-                : busy
-                  ? "Interviewer is thinking…"
-                  : running
-                    ? pendingChange
-                      ? "Following your changes…"
-                      : "Watching the whiteboard"
-                    : "Paused · draw at your own pace"}
-            </output>
-          </>
-        )}
-        <div className="interviewer-conversation" role="log" aria-label="Interview conversation">
-          {messages.map((message) =>
-            message.metadata?.automatic ? null : (
-              <article
-                key={message.id}
-                className={`interviewer-message interviewer-message-${message.role}`}
-              >
-                <strong>{message.role === "assistant" ? "Interviewer" : "You"}</strong>
-                <p>
-                  {message.parts
-                    .flatMap((part) => (part.type === "text" ? [part.text] : []))
-                    .join("")}
-                </p>
-              </article>
-            ),
-          )}
-          <div ref={conversationEnd} />
-        </div>
+        {connected && <InterviewControls interview={interview} loaded={loaded} offline={offline} />}
+        <InterviewConversation messages={interview.messages} status={interview.status} />
         {error && (
           <div role="alert">
             <p>{error.message}</p>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                regenerate({
-                  body: {
-                    model: INTERVIEW_MODEL,
-                    changes: lastChanges.current,
-                  } satisfies InterviewRequest,
-                }).catch(() => {});
-              }}
-            >
+            <button type="button" disabled={busy} onClick={retry}>
               Retry response
             </button>
           </div>
@@ -383,27 +464,7 @@ export function InterviewerPanel({ api, id, diagramKey, loaded, offline }: Inter
                 return;
               }
 
-              lastChanges.current =
-                "Candidate answered. Read the current whiteboard before responding.";
-
-              if (api) {
-                const latest = observeCanvas(api.getSceneElements());
-                const summary = JSON.stringify(canvasChanges(baseline.current, latest));
-                lastChanges.current = summary.length <= 32_000 ? summary : lastChanges.current;
-                baseline.current = latest;
-                lastQuestionAt.current = Date.now();
-                setPendingChange(false);
-              }
-
-              sendMessage(
-                { text: draft.trim() },
-                {
-                  body: {
-                    model: INTERVIEW_MODEL,
-                    changes: lastChanges.current,
-                  } satisfies InterviewRequest,
-                },
-              ).catch(() => {});
+              answer(draft.trim());
               setDraft("");
             }}
           >
