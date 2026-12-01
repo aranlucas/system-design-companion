@@ -4,6 +4,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Diagram preview · System Design</title>
     <meta name="mcp-view" content="diagram" />
     <style>
       @font-face {
@@ -31,22 +32,32 @@
       }
       header {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
-        padding: 8px 10px;
+        justify-content: space-between;
+        gap: 8px 16px;
+        padding: 12px;
+        border-block-end: 1px solid var(--line);
+      }
+      .diagram-info {
+        flex: 1 1 15rem;
+        min-width: 0;
+        overflow-wrap: anywhere;
       }
       #title {
+        margin: 0;
+        font: inherit;
+        font-size: 16px;
         font-weight: 600;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
       }
       #status {
         color: var(--muted);
-        flex: 1;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        font-variant-numeric: tabular-nums;
+      }
+      .diagram-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
       }
       button {
         font: inherit;
@@ -54,9 +65,22 @@
         background: var(--btn);
         border: 1px solid var(--line);
         border-radius: 6px;
-        padding: 3px 9px;
+        min-height: 36px;
+        padding: 4px 10px;
         cursor: pointer;
         white-space: nowrap;
+      }
+      button:enabled:hover {
+        border-color: var(--fg);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--fg);
+        outline-offset: 2px;
+      }
+      @media (pointer: coarse) {
+        button {
+          min-height: 44px;
+        }
       }
       button:disabled {
         opacity: 0.5;
@@ -73,13 +97,13 @@
         border-radius: 0 0 8px 8px;
       }
       body[data-mode="fullscreen"] {
-        height: 100vh;
+        height: 100dvh;
         display: flex;
         flex-direction: column;
       }
       body[data-mode="fullscreen"] #scene {
         flex: 1;
-        height: 100%;
+        min-height: 0;
         max-height: none;
       }
       /* Same trick Excalidraw uses for its dark mode, so diagram colours stay recognisable. */
@@ -90,13 +114,23 @@
   </head>
   <body>
     <header>
-      <span id="title">Diagram</span>
-      <span id="status">Loading…</span>
-      <button id="refresh" type="button">Refresh</button>
-      <button id="open" type="button" hidden>Open canvas</button>
-      <button id="full" type="button" hidden>Full screen</button>
+      <div class="diagram-info">
+        <h1 id="title">Diagram</h1>
+        <span id="status">Loading…</span>
+      </div>
+      <div class="diagram-actions">
+        <button id="refresh" type="button">Refresh</button>
+        <button id="open" type="button" hidden>Open canvas</button>
+        <button id="full" type="button" hidden>Full screen</button>
+      </div>
     </header>
-    <svg id="scene" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Diagram"></svg>
+    <svg
+      id="scene"
+      xmlns="http://www.w3.org/2000/svg"
+      role="img"
+      aria-labelledby="title"
+      aria-describedby="status"
+    ></svg>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>
