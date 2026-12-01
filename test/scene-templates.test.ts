@@ -6,7 +6,6 @@ import { Scene, graphView } from "@/shared/scene.ts";
 
 function applied(id: string): Scene {
   const t = requiredTestValue(BUILTIN_TEMPLATES.find((x) => x.id === id));
-  expect(t).toBeDefined();
   const s = new Scene([]);
   const res = s.apply(t.ops, "template");
   expect(res.filter((r) => !r.ok)).toEqual([]);

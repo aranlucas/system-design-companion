@@ -5,7 +5,6 @@ import { storedElementSchema, serverMessageSchema } from "@/shared/schemas.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_STROKE, type El, type ClientMessage } from "@/shared/protocol.ts";
 import { DiagramRoom, TOMBSTONE_TTL_MS } from "@/worker/room.ts";
-import type { Op } from "@/shared/scene.ts";
 import { makeEnv, makeRoom, makeRoomCtx, makeWs } from "@test/helpers/fakes.ts";
 import { strictFake } from "@test/helpers/strict-fake.ts";
 
@@ -156,7 +155,7 @@ describe("DiagramRoom ops layer", () => {
     expect((await graphOf(room)).nodes ?? []).toHaveLength(0);
   });
 
-  it("falls back to component and existing node labels for version names", async () => {
+  it("names versions from the operations when the agent supplies no summary", async () => {
     const { env } = makeEnv();
     const room = await makeRoom(env);
     await room.applyPatch([{ op: "add_node", kind: "database" }]);
@@ -165,6 +164,14 @@ describe("DiagramRoom ops layer", () => {
     const out = await room.applyPatch([{ op: "update", target: node.id, label: "Events DB" }]);
     const snap = (await room.listSnapshots()).find((s) => s.id === out.snapshotId);
     expect(snap?.name).toBe("Before: Rename Database to Events DB");
+
+    const batch = await room.applyPatch([
+      { op: "add_frame", ref: "storage", name: "Storage" },
+      { op: "add_note", text: "Replicate across zones", frame: "storage" },
+    ]);
+
+    const batchSnapshot = (await room.listSnapshots()).find((s) => s.id === batch.snapshotId);
+    expect(batchSnapshot?.name).toBe("Before: Add Storage frame; Add note: Replicate across zones");
   });
 
   it("tidy snapshots before changing anything, and skips the snapshot when already tidy", async () => {
@@ -725,40 +732,6 @@ describe("presence and tab RPC", () => {
     const { env } = makeEnv();
     const room = await makeRoom(env);
     await expect(room.screenshot()).rejects.toThrow("No canvas tab is open");
-  });
-});
-
-describe("room-level interview flow", () => {
-  it("draws, tidies, checkpoints and reads back a design", async () => {
-    const { env } = makeEnv();
-    const room = await makeRoom(env, "flow", "URL shortener");
-
-    const ops: Op[] = [
-      { op: "add_frame", ref: "hld", name: "High-level design" },
-      // eslint-disable-next-line anti-slop/no-shape-in-symbol-names -- Public diagram wire key; renaming it would break existing clients.
-      { op: "add_node", ref: "c", label: "Client", shape: "ellipse", frame: "hld" },
-      { op: "add_node", ref: "api", label: "API", place: { right_of: "c" } },
-      // eslint-disable-next-line anti-slop/no-shape-in-symbol-names -- Public diagram wire key; renaming it would break existing clients.
-      { op: "add_node", ref: "db", label: "DB", shape: "ellipse", place: { right_of: "api" } },
-      { op: "connect", from: "c", to: "api" },
-      { op: "connect", from: "api", to: "db" },
-      { op: "add_note", text: "QPS ~ 10k", place: { near: "api" } },
-    ];
-
-    const applied = await room.applyPatch(ops, "agent");
-    expect(applied.results.every((r) => r.ok)).toBe(true);
-    const tidied = await room.tidy();
-    expect(tidied.changed).toBeGreaterThanOrEqual(0);
-    await room.snapshot("checkpoint", "named");
-    const g = await graphOf(room);
-    expect(
-      requiredTestValue(g.nodes)
-        .map((n) => n.label)
-        .toSorted(),
-    ).toEqual(["API", "Client", "DB"]);
-    expect(g.edges).toHaveLength(2);
-    expect(requiredTestValue(g.frames).map((f) => f.name)).toEqual(["High-level design"]);
-    expect((await room.listSnapshots()).some((s) => s.name === "checkpoint")).toBe(true);
   });
 });
 

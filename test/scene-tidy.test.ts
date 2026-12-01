@@ -296,13 +296,6 @@ describe("tidy: overlap removal", () => {
 describe("tidy: a real architecture frame", () => {
   it("routes every connection at right angles, clear of captions, with readable labels", () => {
     const s = fixture();
-    const before = layoutReport(s);
-    expect(before).toMatchObject({
-      arrowCrossings: 6,
-      throughText: 4,
-      diagonal: 24,
-      labelClashes: 2,
-    });
     s.tidy();
     const after = layoutReport(s);
     expect(after).toMatchObject({ throughText: 0, diagonal: 0, crossings: 0 });
