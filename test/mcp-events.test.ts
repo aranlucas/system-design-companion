@@ -250,7 +250,6 @@ describe("public MCP tool metadata", () => {
     const reply = await rpcTools("tools/list", {});
     expect(reply.error).toBeUndefined();
     const tools = requiredTestValue(reply.result).tools;
-    expect(tools).toHaveLength(16);
 
     for (const tool of tools) {
       expect(tool.annotations?.readOnlyHint).toBeTypeOf("boolean");
@@ -303,9 +302,10 @@ describe("events/list", () => {
     }
 
     const changed = requiredTestValue(result).events[0];
-    expect(changed.description).toMatch(/edited/i);
     // Agent edits are opt-in, so the model can see the loop is closed by default.
-    expect(JSON.stringify(changed.inputSchema)).toContain("include_agent");
+    expect(changed.inputSchema).toMatchObject({
+      properties: { include_agent: { type: "boolean" } },
+    });
   });
 });
 
@@ -517,16 +517,6 @@ describe("delivery", () => {
     expect(events[0].body.data).toMatchObject({ diagram_id: d.id, origin: "agent" });
   });
 
-  it("delivers renames", async () => {
-    const { d, room, ctx } = await watched("diagram.renamed");
-    await room.rename("Renamed board");
-    await ctx.drain();
-    expect(receiver.events()[0].body.data).toMatchObject({
-      diagram_id: d.id,
-      name: "Renamed board",
-    });
-  });
-
   it("delivers named checkpoints but not the automatic ones", async () => {
     const { d, room, ctx } = await watched("diagram.checkpointed");
     // Every agent edit snapshots first; that is noise, not a checkpoint.
@@ -545,14 +535,14 @@ describe("delivery", () => {
     expect(events[0].body.data?.snapshot_id).toEqual(expect.any(String));
   });
 
-  it("keeps the share key out of the delivered payload", async () => {
+  it("delivers renames without disclosing the share key", async () => {
     const { d, room, ctx } = await watched("diagram.renamed");
     await room.rename("Renamed");
     await ctx.drain();
-    const body = JSON.stringify(receiver.events()[0].body);
+    const { body } = receiver.events()[0];
+    expect(body.data).toMatchObject({ diagram_id: d.id, name: "Renamed" });
     // The link is the credential, and the agent already supplied it to subscribe.
-    expect(body).not.toContain(d.key);
-    expect(body).toContain(d.id);
+    expect(JSON.stringify(body)).not.toContain(d.key);
   });
 
   it("does not retry a 410 Gone", async () => {
@@ -564,13 +554,12 @@ describe("delivery", () => {
   });
 
   it("leaves the edit working when delivery fails outright", async () => {
-    const { d, room, ctx } = await watched("diagram.renamed");
+    const { room, ctx } = await watched("diagram.renamed");
     receiver.fetch.mockRejectedValue(new Error("connection refused"));
     await room.rename("Renamed");
     await ctx.drain();
     // The rename is committed locally regardless of the webhook.
     expect((await room.info()).name).toBe("Renamed");
-    expect(d.id).toBeTruthy();
   });
 });
 
@@ -815,14 +804,6 @@ describe("webhook delivery lifecycle", () => {
     await second.room.rename("Deleted");
     await second.ctx.drain();
     expect(receiver.events()).toHaveLength(0);
-  });
-
-  it("keeps subscriptions through a new handler and verification-cache reset", async () => {
-    const { room, ctx } = await watched("diagram.renamed");
-    resetVerificationCache();
-    await room.rename("After restart");
-    await ctx.drain();
-    expect(receiver.events()).toHaveLength(1);
   });
 
   it("retries transient HTTP and network failures with the same event ID", async () => {

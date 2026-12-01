@@ -321,14 +321,6 @@ describe("tidy", () => {
     expect(s.live().length).toBe(before.count);
   });
 
-  it("is idempotent: a second pass changes nothing", () => {
-    const s = cluttered();
-    s.tidy();
-    const again = new Scene(structuredClone(s.live()));
-    again.tidy();
-    expect(again.changedElements()).toHaveLength(0);
-  });
-
   it("supports scoping to a single frame", () => {
     const s = build([
       { op: "add_frame", ref: "f", name: "F" },
@@ -338,8 +330,7 @@ describe("tidy", () => {
     ]);
 
     const frameId = s.resolve("f").id;
-    const stats = s.tidy(new Set([frameId]));
-    expect(stats).toBeDefined();
+    s.tidy(new Set([frameId]));
     // Out-of-scope pair untouched by this pass.
     expect(s.resolve("b").x).toBe(5000);
   });

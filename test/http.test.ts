@@ -17,7 +17,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { apiErrorMessage, type ApiFailure } from "@/app/api-error.ts";
 import worker from "@/worker/index.ts";
-import { createDiagram, parseLink } from "@/worker/store.ts";
+import { createDiagram } from "@/worker/store.ts";
 import { makeEnv, testCtx, type TestEnv } from "@test/helpers/fakes.ts";
 
 function req(path: string, init?: RequestInit): Request {
@@ -255,7 +255,12 @@ describe("diagrams API", () => {
     const env = makeEnv();
     const d = await create(env, "HLD");
     expect(d.name).toBe("HLD");
-    expect(parseLink(d.link)).toEqual({ id: d.id, key: d.key });
+    expect(d.id).toMatch(/^[\w-]{21}$/);
+    expect(d.key).toMatch(/^[\w-]{42}$/);
+    const link = new URL(d.link);
+    expect(link.origin).toBe("http://localhost");
+    expect(link.pathname).toBe(`/d/${d.id}`);
+    expect(link.searchParams.get("k")).toBe(d.key);
 
     const ok = await call(env, req(`/api/d/${d.id}?k=${d.key}`));
     expect(ok.status).toBe(200);
@@ -321,6 +326,7 @@ describe("diagrams API", () => {
     const copy = await create(env, "Copy", tplId);
     const g = await requiredTestValue(env.rooms.get(copy.id)).getGraph();
     expect(g.nodes).toHaveLength(6);
+    expect(g.edges ?? []).toHaveLength(5);
   });
 
   it("fails loudly on unknown templates", async () => {

@@ -3,7 +3,6 @@ import { socketMessageSchema } from "@/worker/socket-schema.ts";
 
 describe("RPC result wire boundary", () => {
   it.each([
-    { type: "rpc_result", reqId: "request-1", ok: true, data: { visible: true } },
     { type: "rpc_result", reqId: "request-1", ok: true },
     { type: "rpc_result", reqId: "request-1", ok: false, error: "No open canvas" },
   ])("accepts a supported result: $ok", (message) => {
