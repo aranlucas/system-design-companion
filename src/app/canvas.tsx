@@ -1,50 +1,22 @@
-import { elementAttribute } from "../shared/element-attributes.ts";
 import { isApiFailure } from "./validation.ts";
-import type { RemoteExcalidrawElement } from "@excalidraw/excalidraw/data/reconcile";
-import { serverMessageSchema } from "../shared/schemas.ts";
 import { z } from "zod/mini";
 import { errorMessage } from "../shared/errors.ts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getJson } from "./queries.ts";
 import {
-  CaptureUpdateAction,
   CommandPalette,
-  convertToExcalidrawElements,
   DefaultSidebar,
   Excalidraw,
-  exportScene,
   Footer,
-  getCommonBounds,
-  isInvisiblySmallElement,
   LiveCollaborationTrigger,
   MainMenu,
-  MIME_TYPES,
-  newElementWith,
   Sidebar,
-  reconcileElements,
-  restoreElements,
   WelcomeScreen,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
-import type {
-  ExcalidrawElement,
-  ExcalidrawImageElement,
-  FileId,
-} from "@excalidraw/excalidraw/element/types";
-import type {
-  Collaborator,
-  DataURL,
-  ExcalidrawImperativeAPI,
-  SocketId,
-} from "@excalidraw/excalidraw/types";
-import useWebSocket from "partysocket/use-ws";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import {
-  AGENT_STROKE,
-  type ClientMessage,
-  type El,
-  type ServerMessage,
-} from "../shared/protocol.ts";
+import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import { lazy, Suspense, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { useCanvasRoom } from "./canvas-room.tsx";
 import { apiErrorMessage } from "./api-error.ts";
 import { CopyRow } from "./copy-row.tsx";
 import { displayName, linkFor, remember, setDisplayName, setupCommands } from "./local.ts";
@@ -52,48 +24,6 @@ import { displayName, linkFor, remember, setDisplayName, setupCommands } from ".
 const LazyInterviewerPanel = lazy(() =>
   import("./interviewer-panel.tsx").then((module) => ({ default: module.InterviewerPanel })),
 );
-
-declare global {
-  interface Window {
-    excalidrawAPI: ExcalidrawImperativeAPI | null;
-  }
-}
-
-type CollaboratorUpdate = { -readonly [K in keyof Collaborator]?: Collaborator[K] };
-
-interface CanvasRecoveryProps {
-  message: string;
-  retry?: () => void;
-}
-
-function CanvasRecovery({ message, retry }: CanvasRecoveryProps) {
-  return (
-    <div className="sd-panel canvas-recovery">
-      <p>{message}</p>
-      <div className="row">
-        {retry && (
-          <button type="button" onClick={retry}>
-            Retry canvas
-          </button>
-        )}
-        <a href="/">All diagrams</a>
-      </div>
-    </div>
-  );
-}
-
-function unavailableCanvasMessage() {
-  return (
-    <CanvasRecovery message="This diagram is no longer available. Ask the owner for a new share link, or return to your diagrams." />
-  );
-}
-
-interface DiagramMetadata {
-  id: string;
-  name: string;
-}
-
-const metadataSchema = z.object({ id: z.string(), name: z.string() });
 
 const snapshotsSchema = z.array(
   z.object({
@@ -109,13 +39,6 @@ interface CanvasProps {
   id: string;
   k: string;
 }
-
-/** The heart gesture being drawn: where, and when it started (it fades out). */
-type Heart = { x: number; y: number; startedAt: number };
-
-type ElementSignature = { version: number; versionNonce: number };
-
-type RpcMessage = Extract<ServerMessage, { type: "rpc" }>;
 
 const renameResultSchema = z.object({ name: z.string() });
 
@@ -146,35 +69,6 @@ interface Snapshot {
   elements: number;
 }
 
-/** Collaborator id for the agent's transient cursor and selection outline. */
-function socketId(value: string): SocketId {
-  // SAFETY: Excalidraw's SocketId is only a nominal string brand; the caller supplies a validated server id or our reserved local "agent" id.
-  return value as SocketId;
-}
-
-function restoreWireElements(elements: El[]) {
-  // SAFETY: restoreElements is Excalidraw's importer/normalizer for serialized elements. This bridge supplies core-validated wire records; callers only consume the library's restored output, not the asserted input.
-  const restored = restoreElements(elements as ExcalidrawElement[], null);
-
-  // SAFETY: These library-normalized elements arrived from the server. RemoteExcalidrawElement adds only the provenance brand needed by reconciliation.
-  return restored as RemoteExcalidrawElement[];
-}
-
-const imageMimeSchema = z.enum([
-  MIME_TYPES.svg,
-  MIME_TYPES.png,
-  MIME_TYPES.jpg,
-  MIME_TYPES.gif,
-  MIME_TYPES.webp,
-  MIME_TYPES.bmp,
-  MIME_TYPES.ico,
-  MIME_TYPES.avif,
-  MIME_TYPES.jfif,
-  MIME_TYPES.binary,
-]);
-
-const AGENT = socketId("agent");
-
 const icon = (d: string) => (
   <svg
     viewBox="0 0 24 24"
@@ -199,40 +93,18 @@ const shareIcon = icon(
 
 const libraryIcon = icon("M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z");
 
-const blobToBase64 = (b: Blob) =>
-  new Promise<string>((resolve, reject) => {
-    const r = new FileReader();
-    r.addEventListener("load", () => {
-      const result = z.string().safeParse(r.result);
-
-      if (result.success) {
-        resolve(result.data.split(",")[1]);
-      } else {
-        reject(new Error("Expected a data URL from FileReader"));
-      }
-    });
-    r.addEventListener("error", () => reject(r.error ?? new Error("Failed to read image")));
-    r.readAsDataURL(b);
-  });
-
-export function Canvas({ id, k }: CanvasProps) {
-  const [interviewerOpened, setInterviewerOpened] = useState(false);
-  const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
-  const [name, setName] = useState("…");
-  const [peers, setPeers] = useState(1);
-  const [loaded, setLoaded] = useState(false);
-  const [isOffline, setIsOffline] = useState(false);
+function useCanvasNotice() {
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const flash = (message: string) => {
+  const flash = useCallback((message: string) => {
     if (noticeTimer.current) {
       clearTimeout(noticeTimer.current);
     }
 
     setNotice(message);
     noticeTimer.current = setTimeout(() => setNotice(null), 2500);
-  };
+  }, []);
 
   useEffect(
     () => () => {
@@ -242,116 +114,51 @@ export function Canvas({ id, k }: CanvasProps) {
     },
     [],
   );
-  const canvasRoot = useRef<HTMLDivElement>(null);
 
-  const access = useQuery({
-    queryKey: ["diagram", id, k],
-    queryFn: ({ signal }) =>
-      getJson<DiagramMetadata>(
-        `/api/d/${id}?k=${encodeURIComponent(k)}`,
-        signal,
-        isDiagramMetadata,
-      ),
-    retry: 1,
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-  });
+  return { notice, flash };
+}
 
-  const retryAccess = access.refetch;
-  useEffect(() => {
-    api?.updateScene({
-      appState: {
-        isLoading: !loaded && !access.error,
-        errorMessage: access.error ? (
-          <CanvasRecovery
-            message="Could not open this canvas. Check your connection or ask the owner for a fresh share link."
-            retry={() => {
-              api?.updateScene({ appState: { errorMessage: null, isLoading: true } });
-              retryAccess().catch((failure) => flash(errorMessage(failure)));
-            }}
-          />
-        ) : null,
-      },
-    });
-  }, [api, loaded, access.error, retryAccess]);
-  useEffect(() => {
-    const root = canvasRoot.current;
+function labelCanvasMenu(root: HTMLDivElement | null) {
+  if (!root) {
+    return;
+  }
 
-    let cleanup: (() => void) | undefined;
+  // MainMenu retains its native trigger, but this version exposes no prop for its label.
+  // Keep the integration scoped to the canvas and account for responsive remounts.
+  const labelMenu = () => {
+    const trigger = root.querySelector<HTMLButtonElement>(".main-menu-trigger");
 
-    if (api && root) {
-      // MainMenu retains its native trigger, but this version exposes no prop for its label.
-      // Keep the integration scoped to the canvas and account for responsive remounts.
-      const labelMenu = () => {
-        const trigger = root.querySelector<HTMLButtonElement>(".main-menu-trigger");
-
-        if (trigger?.getAttribute("aria-label") !== "Canvas menu") {
-          trigger?.setAttribute("aria-label", "Canvas menu");
-        }
-      };
-
-      labelMenu();
-      const observer = new MutationObserver(labelMenu);
-      observer.observe(root, { childList: true, subtree: true });
-
-      cleanup = () => observer.disconnect();
+    if (trigger?.getAttribute("aria-label") !== "Canvas menu") {
+      trigger?.setAttribute("aria-label", "Canvas menu");
     }
+  };
 
-    return cleanup;
-  }, [api]);
-  useEffect(() => {
-    if (loaded) {
-      document.title = `${name} · System Design`;
-    }
-  }, [loaded, name]);
-  // The heart has no Excalidraw equivalent; the plain "point" gesture is drawn as the
-  // agent's collaborator cursor instead.
-  const [heart, setHeart] = useState<Heart | null>(null);
-  const gestureTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (gestureTimer.current) {
-        clearTimeout(gestureTimer.current);
-      }
-    },
-    [],
-  );
+  labelMenu();
+  const observer = new MutationObserver(labelMenu);
+  observer.observe(root, { childList: true, subtree: true });
 
-  const synced = useRef(new Map<string, ElementSignature>()); // element id → last signature exchanged with the room
-  const pendingSend = useRef<number | null>(null);
-  const uploadedFiles = useRef(new Set<string>()); // file ids the room already has
+  return () => observer.disconnect();
+}
+
+function useCanvasActions(
+  id: string,
+  k: string,
+  apiRef: RefObject<ExcalidrawImperativeAPI | null>,
+  flash: (message: string) => void,
+) {
   const libraryRequested = useRef(false);
-  const fetchingFiles = useRef(new Set<string>());
-  const lastPresence = useRef("");
-  const lastPointer = useRef(0);
-  const offline = useRef(false);
-  const wsUrl = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws/${id}?k=${encodeURIComponent(k)}`;
-  const collaborators = useRef(new Map<SocketId, Collaborator>());
-  const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
-  const ws = useRef<ReturnType<typeof useWebSocket> | null>(null);
-  // Publish committed handles before the socket's effects can deliver events.
-  useLayoutEffect(() => {
-    apiRef.current = api;
-    window.excalidrawAPI = api; // handy for debugging from the console
-
-    return () => {
-      apiRef.current = null;
-      window.excalidrawAPI = null;
-    };
-  }, [api]);
 
   const loadLibrary = async () => {
-    const currentApi = apiRef.current;
+    const api = apiRef.current;
 
-    if (!currentApi || libraryRequested.current) {
+    if (!api || libraryRequested.current) {
       return;
     }
 
     libraryRequested.current = true;
 
     try {
-      await currentApi.updateLibrary({
+      await api.updateLibrary({
         libraryItems: import("./library.ts").then(({ componentLibrary }) => componentLibrary()),
         merge: true,
         defaultStatus: "published",
@@ -368,617 +175,14 @@ export function Canvas({ id, k }: CanvasProps) {
 
   const openRename = () => apiRef.current?.toggleSidebar({ name: "rename", force: true });
 
-  /** Excalidraw draws each collaborator's cursor, selection outline and avatar. */
-  const setCollaborator = useCallback((peer: SocketId, patch: Partial<Collaborator> | null) => {
-    const map = collaborators.current;
-
-    if (patch) {
-      map.set(peer, { ...map.get(peer), id: peer, socketId: peer, ...patch });
-    } else {
-      map.delete(peer);
-    }
-
-    apiRef.current?.updateScene({ collaborators: new Map(map) });
-  }, []);
-
-  const send = useCallback((m: ClientMessage) => {
-    if (ws.current?.readyState === WebSocket.OPEN) {
-      ws.current.send(JSON.stringify(m));
-    }
-  }, []);
-
-  const sendPresence = useCallback(
-    (force = false) => {
-      const a = apiRef.current;
-
-      if (!a) {
-        return;
-      }
-
-      const st = a.getAppState();
-
-      const selection = Object.keys(st.selectedElementIds).filter(
-        (key) => st.selectedElementIds[key],
-      );
-
-      const viewport = {
-        x: Math.round(-st.scrollX),
-        y: Math.round(-st.scrollY),
-        width: Math.round(st.width / st.zoom.value),
-        height: Math.round(st.height / st.zoom.value),
-        zoom: st.zoom.value,
-      };
-
-      const focused = document.hasFocus();
-      const username = displayName() || undefined;
-      const sig = JSON.stringify([selection, focused, username]);
-
-      if (!force && sig === lastPresence.current) {
-        return;
-      }
-
-      lastPresence.current = sig;
-      send({ type: "presence", selection, viewport, focused, username });
-    },
-    [send],
-  );
-
-  const showFocus = useCallback(
-    async (
-      targets: readonly ExcalidrawElement[],
-      mode: "focus" | "point",
-      gesture: "dot" | "heart" = "dot",
-    ) => {
-      const a = apiRef.current;
-
-      if (!a || !targets.length) {
-        return false;
-      }
-
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => resolve());
-      });
-      const groups = new Set(targets.flatMap((e) => e.groupIds));
-      const ids = new Set(targets.map((e) => e.id));
-
-      const elements = [
-        ...targets,
-        ...a
-          .getSceneElements()
-          .filter((e) => !ids.has(e.id) && e.groupIds.some((groupId) => groups.has(groupId))),
-      ];
-
-      if (mode === "focus") {
-        a.setViewport({ target: elements, fit: "scale-down", animation: false });
-      }
-
-      // Wait for the viewport change to be applied before positioning the temporary pointer.
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => resolve());
-      });
-      const state = a.getAppState();
-      const [left, top, right, bottom] = getCommonBounds(elements);
-      const x = (left + right) / 2;
-      const y = (top + bottom) / 2;
-
-      const screen = {
-        x: (x + state.scrollX) * state.zoom.value + state.offsetLeft,
-        y: (y + state.scrollY) * state.zoom.value + state.offsetTop,
-      };
-
-      const visible =
-        screen.x >= state.offsetLeft &&
-        screen.x <= state.offsetLeft + state.width &&
-        screen.y >= state.offsetTop &&
-        screen.y <= state.offsetTop + state.height;
-
-      if (gestureTimer.current) {
-        clearTimeout(gestureTimer.current);
-      }
-
-      if (gesture === "heart") {
-        setHeart(visible ? { ...screen, startedAt: performance.now() } : null);
-
-        if (visible) {
-          gestureTimer.current = setTimeout(() => setHeart(null), 2400);
-        }
-      } else {
-        setCollaborator(AGENT, {
-          username: "Agent",
-          color: { background: AGENT_STROKE, stroke: AGENT_STROKE },
-          pointer: { x, y, tool: "pointer" },
-          selectedElementIds: Object.fromEntries(elements.map((e) => [e.id, true])),
-        });
-        gestureTimer.current = setTimeout(() => setCollaborator(AGENT, null), 2400);
-      }
-
-      return visible;
-    },
-    [setCollaborator],
-  );
-
-  // ---------- tab RPC (screenshot, mermaid) ----------
-
-  const handleRpc = useCallback(
-    async (msg: RpcMessage) => {
-      const a = apiRef.current;
-
-      try {
-        if (!a) {
-          throw new Error("canvas not ready");
-        }
-
-        if (msg.method === "screenshot") {
-          const { elementIds } = msg.params;
-          let elements = a.getSceneElements();
-
-          if (elementIds?.length) {
-            const want = new Set(elementIds);
-            elements = elements.filter(
-              (e) =>
-                want.has(e.id) ||
-                (Boolean(e.frameId) && want.has(e.frameId ?? "")) ||
-                ("containerId" in e && Boolean(e.containerId) && want.has(e.containerId ?? "")),
-            );
-          }
-
-          if (!elements.length) {
-            throw new Error("nothing to render");
-          }
-
-          const blob = await exportScene({
-            type: "png",
-            data: {
-              elements,
-              appState: { viewBackgroundColor: "#ffffff" },
-              files: a.getFiles(),
-            },
-            config: {
-              theme: "light",
-              canvasBackgroundColor: "#ffffff",
-              maxWidthOrHeight: 1600,
-              padding: 24,
-            },
-          });
-
-          send({
-            type: "rpc_result",
-            reqId: msg.reqId,
-            ok: true,
-            data: { base64: await blobToBase64(blob), mimeType: "image/png" },
-          });
-        } else if (msg.method === "focus_view") {
-          const { elementIds, mode, gesture } = msg.params;
-          const ids = new Set(elementIds);
-          const elements = a.getSceneElements().filter((e) => ids.has(e.id));
-
-          if (!elements.length) {
-            throw new Error("Target no longer exists in this tab");
-          }
-
-          const visible = await showFocus(elements, mode, gesture);
-          send({
-            type: "rpc_result",
-            reqId: msg.reqId,
-            ok: true,
-            data: { mode, visible, elementIds: elements.map((e) => e.id) },
-          });
-        } else if (msg.method === "mermaid") {
-          const { source } = msg.params;
-          const { parseMermaidToExcalidraw } = await import("@excalidraw/mermaid-to-excalidraw");
-          const { elements, files } = await parseMermaidToExcalidraw(source);
-
-          // Diagram types Excalidraw can't draw natively come back as an image; keep its bytes
-          // here so this tab uploads them once the room adds the element.
-          if (files) {
-            apiRef.current?.addFiles(Object.values(files));
-          }
-
-          const converted = convertToExcalidrawElements(elements, { regenerateIds: true });
-          send({ type: "rpc_result", reqId: msg.reqId, ok: true, data: { elements: converted } });
-        }
-      } catch (e) {
-        send({ type: "rpc_result", reqId: msg.reqId, ok: false, error: errorMessage(e) });
-      }
-    },
-    [send, showFocus],
-  );
-
-  // ---------- connection ----------
-
-  // partysocket reconnects with backoff; messages sent while offline are dropped (not
-  // queued) because the room re-sends a full init and flush() re-diffs on reconnect.
-  const socket = useWebSocket(wsUrl, undefined, {
-    enabled: !!api && access.isSuccess,
-    maxEnqueuedMessages: 0,
-    shouldReconnectOnClose: (event) => event.code !== 1008, // 1008: diagram deleted
-    onOpen: () => {
-      offline.current = false;
-      setIsOffline(false);
-      sendPresence(true);
-    },
-    onClose: (event) => {
-      // Peers re-announce themselves on reconnect.
-      collaborators.current.clear();
-      api?.updateScene({ collaborators: new Map() });
-
-      if (event.code === 1008) {
-        setIsOffline(false);
-        api?.updateScene({
-          appState: {
-            isLoading: false,
-            errorMessage: unavailableCanvasMessage(),
-          },
-        });
-
-        return;
-      }
-
-      if (offline.current) {
-        return;
-      }
-
-      offline.current = true;
-      setIsOffline(true);
-    },
-    onMessage: (ev) => {
-      if (!api) {
-        return;
-      }
-
-      const msg: ServerMessage = serverMessageSchema.parse(JSON.parse(z.string().parse(ev.data)));
-
-      if (msg.type === "init") {
-        setName(msg.name);
-        remember({ id, key: k, name: msg.name });
-        const remote = restoreWireElements(msg.elements);
-        const local = api.getSceneElementsIncludingDeleted();
-
-        const merged = local.length ? reconcileElements(local, remote, api.getAppState()) : remote;
-
-        synced.current.clear();
-
-        for (const e of msg.elements) {
-          synced.current.set(e.id, { version: e.version, versionNonce: e.versionNonce });
-        }
-
-        api.updateScene({
-          elements: merged,
-          appState: { isLoading: false },
-          captureUpdate: CaptureUpdateAction.NEVER,
-        });
-        fetchFiles();
-
-        // Fitting an empty board would zoom to Excalidraw's 3000% maximum.
-        if (!local.length && msg.elements.some((e) => !e.isDeleted)) {
-          api.setViewport({
-            target: api.getSceneElements(),
-            fit: "contain",
-            animation: false,
-            offsets: { ui: { padding: 48 } },
-          });
-        }
-
-        setLoaded(true);
-        // Push anything drawn while offline.
-        scheduleSend();
-      } else if (msg.type === "rename") {
-        setName(msg.name);
-        remember({ id, key: k, name: msg.name });
-      } else if (msg.type === "update") {
-        // Like init: agent-built elements may lack fields Excalidraw fills in on restore.
-        const merged = reconcileElements(
-          api.getSceneElementsIncludingDeleted(),
-          restoreWireElements(msg.elements),
-          api.getAppState(),
-        );
-
-        for (const e of msg.elements) {
-          synced.current.set(e.id, { version: e.version, versionNonce: e.versionNonce });
-        }
-
-        api.updateScene({
-          elements: merged,
-          appState: { isLoading: false },
-          captureUpdate: CaptureUpdateAction.NEVER,
-        });
-        fetchFiles();
-
-        if (msg.origin === "agent") {
-          flash(
-            `Agent updated ${msg.elements.length} element${msg.elements.length === 1 ? "" : "s"}`,
-          );
-          const changedIds = new Set(msg.elements.map((e) => e.id));
-
-          const changed = merged.filter(
-            (e) =>
-              changedIds.has(e.id) &&
-              !e.isDeleted &&
-              !e.customData?.componentPart &&
-              !e.customData?.componentLabel,
-          );
-
-          const components = changed.filter(
-            (e) =>
-              !["frame", "arrow", "line"].includes(e.type) && !(e.type === "text" && e.containerId),
-          );
-
-          // Prefer actual components over an enlarged frame or a rerouted long connection.
-          const targets = components.length ? components : changed;
-
-          const removed = msg.elements.filter(
-            (e) =>
-              e.isDeleted &&
-              !elementAttribute(e, "customData")?.componentPart &&
-              !elementAttribute(e, "customData")?.componentLabel &&
-              e.type !== "text",
-          );
-
-          void showFocus(
-            targets.length
-              ? targets
-              : restoreWireElements(removed.map((e) => ({ ...e, isDeleted: false }))),
-            "focus",
-          ).catch((failure) => flash(errorMessage(failure)));
-        }
-      } else if (msg.type === "rpc") {
-        handleRpc(msg).catch((failure) => flash(errorMessage(failure)));
-      } else if (msg.type === "peers") {
-        setPeers(msg.count);
-      } else if (msg.type === "collaborator") {
-        const { id: peer, selection, username, pointer, button } = msg;
-        const update: CollaboratorUpdate = {};
-
-        if (selection) {
-          update.username = username;
-          update.selectedElementIds = Object.fromEntries(selection.map((e) => [e, true]));
-        }
-
-        if (pointer) {
-          update.pointer = pointer;
-          update.button = button;
-        }
-
-        setCollaborator(socketId(peer), update);
-      } else if (msg.type === "collaborator_left") {
-        setCollaborator(socketId(msg.id), null);
-      }
-    },
-  });
-
-  useLayoutEffect(() => {
-    ws.current = socket;
-
-    return () => {
-      ws.current = null;
-    };
-  }, [socket]);
-
-  // ---------- local changes → room ----------
-
-  const flush = () => {
-    pendingSend.current = null;
-    const a = apiRef.current;
-
-    if (!a || ws.current?.readyState !== WebSocket.OPEN) {
-      return;
-    }
-
-    uploadFiles();
-    const changed: El[] = [];
-
-    for (const e of a.getSceneElementsIncludingDeleted()) {
-      // A click with a drawing tool leaves a zero-size element; send it once it has a size.
-      if (!e.isDeleted && isInvisiblySmallElement(e)) {
-        continue;
-      }
-
-      const previous = synced.current.get(e.id);
-
-      if (
-        !previous ||
-        e.version > previous.version ||
-        (e.version === previous.version && e.versionNonce < previous.versionNonce)
-      ) {
-        changed.push(e);
-        synced.current.set(e.id, { version: e.version, versionNonce: e.versionNonce });
-      }
-    }
-
-    if (changed.length) {
-      send({ type: "update", elements: changed });
-    }
-  };
-
-  // ---------- image files ----------
-  // Elements only carry a fileId; the bytes go through R2 (/api/d/:id/files/:fileId).
-  // As in excalidraw.com, the tab that has the bytes uploads them and then marks the element
-  // "saved", which syncs like any edit and tells the other tabs the file is ready to fetch.
-
-  const fileUrl = (fileId: string) =>
-    `/api/d/${id}/files/${encodeURIComponent(fileId)}?k=${encodeURIComponent(k)}`;
-
-  const setImageStatus = (fileId: string, status: "saved" | "error") => {
-    const a = apiRef.current;
-
-    if (!a) {
-      return;
-    }
-
-    const els = a.getSceneElementsIncludingDeleted();
-
-    const stale = (e: ExcalidrawElement): e is ExcalidrawImageElement =>
-      e.type === "image" && e.fileId === fileId && e.status !== status;
-
-    if (!els.some(stale)) {
-      return;
-    }
-
-    a.updateScene({
-      elements: els.map((e) => (stale(e) ? newElementWith(e, { status }) : e)),
-      captureUpdate: CaptureUpdateAction.NEVER,
-    });
-  };
-
-  const uploadFiles = () => {
-    const a = apiRef.current;
-
-    if (!a) {
-      return;
-    }
-
-    const have = a.getFiles();
-
-    for (const e of a.getSceneElementsIncludingDeleted()) {
-      if (e.type !== "image" || e.isDeleted || !e.fileId) {
-        continue;
-      }
-
-      const fileId = e.fileId;
-      const file = have[fileId];
-
-      if (!file || uploadedFiles.current.has(fileId)) {
-        continue;
-      }
-
-      uploadedFiles.current.add(fileId);
-      void (async () => {
-        try {
-          const body = await (await fetch(file.dataURL)).blob();
-
-          const res = await fetch(fileUrl(fileId), {
-            method: "PUT",
-            headers: { "Content-Type": file.mimeType },
-            body,
-          });
-
-          if (res.ok) {
-            return setImageStatus(fileId, "saved");
-          }
-
-          // The room refused the file (too large, not an image); retrying won't help.
-          if (res.status === 413 || res.status === 415) {
-            setImageStatus(fileId, "error");
-            flash(
-              res.status === 413
-                ? "Image is too large to share (4 MB max)"
-                : "Only images can be shared",
-            );
-
-            return;
-          }
-
-          uploadedFiles.current.delete(fileId);
-        } catch {
-          uploadedFiles.current.delete(fileId); // offline: the next flush retries
-        }
-      })().catch((failure) => flash(errorMessage(failure)));
-    }
-  };
-
-  const fetchFiles = () => {
-    const a = apiRef.current;
-
-    if (!a) {
-      return;
-    }
-
-    const have = a.getFiles();
-    const missing = new Set<FileId>();
-
-    for (const e of a.getSceneElementsIncludingDeleted()) {
-      if (
-        e.type === "image" &&
-        !e.isDeleted &&
-        e.fileId &&
-        e.status === "saved" &&
-        !have[e.fileId]
-      ) {
-        missing.add(e.fileId);
-      }
-    }
-
-    for (const fileId of missing) {
-      if (fetchingFiles.current.has(fileId)) {
-        continue;
-      }
-
-      fetchingFiles.current.add(fileId);
-      void (async () => {
-        try {
-          const res = await fetch(fileUrl(fileId));
-
-          if (!res.ok) {
-            throw new Error(`file ${fileId}: ${res.status}`);
-          }
-
-          const blob = await res.blob();
-
-          const dataURL = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.addEventListener("load", () => {
-              const result = z.string().safeParse(reader.result);
-
-              if (result.success) {
-                resolve(result.data);
-              } else {
-                reject(new Error("Expected a data URL from FileReader"));
-              }
-            });
-            reader.addEventListener("error", () =>
-              reject(reader.error ?? new Error("Failed to read file")),
-            );
-            reader.readAsDataURL(blob);
-          });
-
-          uploadedFiles.current.add(fileId);
-          apiRef.current?.addFiles([
-            {
-              id: fileId,
-              // SAFETY: FileReader.readAsDataURL above produced this string from the Blob; DataURL adds only Excalidraw's nominal representation brand.
-              dataURL: dataURL as DataURL,
-              mimeType: imageMimeSchema.parse(blob.type),
-              created: Date.now(),
-            },
-          ]);
-        } catch (e) {
-          // eslint-disable-next-line no-console -- Operational failure reporting must remain visible to the host error logs.
-          console.warn(e);
-        } finally {
-          // A failed fetch is retried on the next update from the room.
-          fetchingFiles.current.delete(fileId);
-        }
-      })().catch((failure) => flash(errorMessage(failure)));
-    }
-  };
-
-  const scheduleSend = () => {
-    pendingSend.current ??= window.setTimeout(flush, 60);
-  };
-
-  useEffect(() => {
-    const onFocus = () => sendPresence(true);
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("blur", onFocus);
-    document.addEventListener("visibilitychange", onFocus);
-
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("blur", onFocus);
-      document.removeEventListener("visibilitychange", onFocus);
-    };
-  }, [sendPresence]);
-
-  // ---------- chrome ----------
-
   const tidy = async () => {
+    const api = apiRef.current;
     // With a selection, tidy only the frames it touches (null = the top level).
-    const editor = apiRef.current;
-    const selected = editor?.getAppState().selectedElementIds ?? {};
+    const selected = api?.getAppState().selectedElementIds ?? {};
 
     const frames = [
       ...new Set(
-        (editor?.getSceneElements() ?? [])
+        (api?.getSceneElements() ?? [])
           .filter((e) => selected[e.id])
           .map((e) => (e.type === "frame" ? e.id : e.frameId)),
       ),
@@ -1020,8 +224,43 @@ export function Canvas({ id, k }: CanvasProps) {
     }
   };
 
+  return { loadLibrary, open, openRename, tidy, shareLink, copy };
+}
+
+export function Canvas({ id, k }: CanvasProps) {
+  const [interviewerOpened, setInterviewerOpened] = useState(false);
+  const { notice, flash } = useCanvasNotice();
+
+  const {
+    api,
+    apiRef,
+    setApi,
+    name,
+    setName,
+    peers,
+    loaded,
+    isOffline,
+    heart,
+    scheduleSend,
+    sendPresence,
+    onPointerUpdate,
+  } = useCanvasRoom(id, k, flash);
+
+  const { loadLibrary, open, openRename, tidy, shareLink, copy } = useCanvasActions(
+    id,
+    k,
+    apiRef,
+    flash,
+  );
+
+  useEffect(() => {
+    if (loaded) {
+      document.title = `${name} · System Design`;
+    }
+  }, [loaded, name]);
+
   return (
-    <div className="canvas-wrap" ref={canvasRoot}>
+    <div className="canvas-wrap" ref={labelCanvasMenu}>
       {heart && (
         <output
           key={heart.startedAt}
@@ -1064,20 +303,7 @@ export function Canvas({ id, k }: CanvasProps) {
           sendPresence();
         }}
         onPointerDown={() => sendPresence()}
-        onPointerUpdate={({ pointer, button }) => {
-          const now = performance.now();
-
-          if (now - lastPointer.current < 40) {
-            return;
-          }
-
-          lastPointer.current = now;
-          send({
-            type: "pointer",
-            pointer: { x: pointer.x, y: pointer.y, tool: pointer.tool },
-            button,
-          });
-        }}
+        onPointerUpdate={onPointerUpdate}
         renderTopRightUI={() => (
           <div className="row">
             <Sidebar.Trigger
@@ -1321,9 +547,34 @@ function SharePanel({ link, copy, onName }: SharePanelProps) {
 }
 
 function RenamePanel({ name, id, diagramKey, onRenamed }: RenamePanelProps) {
-  const [draft, setDraft] = useState(name);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const queryClient = useQueryClient();
+  const [editedName, setEditedName] = useState<string>();
+  const draft = editedName ?? name;
+
+  const rename = useMutation({
+    mutationFn: async (newName: string) => {
+      const response = await fetch(`/api/d/${id}/rename?k=${encodeURIComponent(diagramKey)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: newName }),
+      });
+
+      const body: unknown = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          apiErrorMessage(isApiFailure(body) ? body : {}, "Could not rename the diagram."),
+        );
+      }
+
+      return renameResultSchema.parse(body).name;
+    },
+    onSuccess: (savedName) => {
+      queryClient.setQueryData(["diagram", id, diagramKey], { id, name: savedName });
+      onRenamed(savedName);
+    },
+  });
+
   const input = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     input.current?.focus();
@@ -1335,40 +586,12 @@ function RenamePanel({ name, id, diagramKey, onRenamed }: RenamePanelProps) {
       className="sd-panel"
       aria-label="Rename diagram"
       onSubmit={(event) => {
-        (async () => {
-          event.preventDefault();
+        event.preventDefault();
+        const newName = draft.trim();
 
-          if (!draft.trim() || busy) {
-            return;
-          }
-
-          setBusy(true);
-          setError("");
-
-          try {
-            const response = await fetch(
-              `/api/d/${id}/rename?k=${encodeURIComponent(diagramKey)}`,
-              {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ name: draft.trim() }),
-              },
-            );
-
-            const body: unknown = await response.json();
-
-            if (!response.ok) {
-              throw new Error(
-                apiErrorMessage(isApiFailure(body) ? body : {}, "Could not rename the diagram."),
-              );
-            }
-
-            onRenamed(renameResultSchema.parse(body).name);
-          } catch (err) {
-            setError(errorMessage(err));
-            setBusy(false);
-          }
-        })().catch((failure) => setError(errorMessage(failure)));
+        if (newName && !rename.isPending) {
+          rename.mutate(newName);
+        }
       }}
     >
       <label htmlFor="diagram-name">Diagram name</label>
@@ -1378,12 +601,12 @@ function RenamePanel({ name, id, diagramKey, onRenamed }: RenamePanelProps) {
         value={draft}
         maxLength={120}
         required
-        disabled={busy}
-        onChange={(event) => setDraft(event.target.value)}
+        disabled={rename.isPending}
+        onChange={(event) => setEditedName(event.target.value)}
       />
-      {error && <p aria-live="polite">{error}</p>}
-      <button type="submit" disabled={busy || !draft.trim()}>
-        {busy ? "Saving…" : "Save name"}
+      {rename.error && <p aria-live="polite">{rename.error.message}</p>}
+      <button type="submit" disabled={rename.isPending || !draft.trim()}>
+        {rename.isPending ? "Saving…" : "Save name"}
       </button>
     </form>
   );
@@ -1586,10 +809,6 @@ function VersionsPanel({ id, k, flash }: VersionsPanelProps) {
       </ul>
     </div>
   );
-}
-
-function isDiagramMetadata(value: unknown): value is DiagramMetadata {
-  return metadataSchema.safeParse(value).success;
 }
 
 function isSnapshots(value: unknown): value is Snapshot[] {

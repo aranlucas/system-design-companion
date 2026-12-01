@@ -13,6 +13,7 @@ import {
   getOAuthApi,
   OAuthProvider,
   type ConsentDescription,
+  type ConsentTransaction,
   type OAuthHelpers,
   type OAuthProviderOptions,
 } from "@cloudflare/workers-oauth-provider";
@@ -170,10 +171,9 @@ async function startAuthorization(
   }
 
   const consent = await oauth.describeConsent(authRequest);
-  const { handle, headers } = await oauth.beginConsent(authRequest);
-  headers.set("content-type", "text/html; charset=utf-8");
 
-  return new Response(consentPage(consent, handle, origin), { headers });
+  // Only issue the one-time handle once the client can be shown to the user.
+  return consentPage(consent, await oauth.beginConsent(authRequest), origin);
 }
 
 /** POST /authorize: the user pressed Allow or Deny. */
@@ -200,8 +200,10 @@ async function decide(request: Request, env: Env, oauth: OAuthHelpers): Promise<
     .map(String)
     .filter((s) => SCOPES_SUPPORTED.includes(s));
 
-  const approved = await oauth.approveConsent(request, handle, { scope });
-  const existingUser = await browserUser(request, env);
+  const [approved, existingUser] = await Promise.all([
+    oauth.approveConsent(request, handle, { scope }),
+    browserUser(request, env),
+  ]);
 
   if (existingUser) {
     return completeUserAuthorization(existingUser, approved.request, approved.headers, oauth);
@@ -254,12 +256,18 @@ function renderMessage(status: number, message: string): Response {
 
 // Every string below can come from the client or from Auth, so it is escaped
 // before it reaches the page. The anti-framing headers come from beginConsent().
-function consentPage(consent: ConsentDescription, handle: string, origin: string): string {
+function consentPage(
+  consent: ConsentDescription,
+  { handle, headers }: ConsentTransaction,
+  origin: string,
+): Response {
+  headers.set("content-type", "text/html; charset=utf-8");
+
   const who = consent.clientDomain
     ? `<strong>${escape(consent.clientDomain)}</strong>`
     : `<strong>${escape(consent.clientName)}</strong>`;
 
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8" />
+  const body = `<!doctype html><html lang="en"><head><meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Authorize ${escape(consent.clientName)}</title>
 <style>
@@ -302,6 +310,8 @@ function consentPage(consent: ConsentDescription, handle: string, origin: string
 </form>
 <p class="muted" style="font-size:.85rem">Your agent’s tokens are stored by this deployment. You can revoke access from your agent's connector settings at any time.</p>
 </body></html>`;
+
+  return new Response(body, { headers });
 }
 
 function escape(s: string): string {

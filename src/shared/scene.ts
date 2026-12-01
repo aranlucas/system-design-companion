@@ -467,6 +467,7 @@ const roundBindingCoordinate = (v: number) => Math.round(v * 1e4) / 1e4;
 export class Scene {
   els: Map<string, El>;
   private changed = new Set<string>();
+  private groupMembership = new WeakMap<El, Set<string>>();
   private refs = new Map<string, string>();
   private lastPlaced: string | null = null;
   private grownFrames = new Set<string>();
@@ -580,6 +581,10 @@ export class Scene {
       return el;
     }
 
+    if (!patch || "groupIds" in patch) {
+      this.groupMembership.delete(el);
+    }
+
     Object.assign(el, patch);
     el.version = (el.version ?? 0) + 1;
     el.versionNonce = rnd();
@@ -650,12 +655,12 @@ export class Scene {
     if (elementAttribute(container, "customData")?.icon) {
       const group = elementAttribute(container, "groupIds")?.at(-1);
 
-      const caption = this.live().find(
-        (e) =>
-          elementAttribute(e, "customData")?.componentLabel &&
-          group &&
-          elementAttribute(e, "groupIds")?.includes(group),
-      );
+      const caption =
+        group &&
+        this.live().find(
+          (el) =>
+            elementAttribute(el, "customData")?.componentLabel && this.groupsOf(el).has(group),
+        );
 
       if (caption) {
         return caption;
@@ -1638,6 +1643,17 @@ export class Scene {
     }
   }
 
+  private groupsOf(el: El): ReadonlySet<string> {
+    let groups = this.groupMembership.get(el);
+
+    if (!groups) {
+      groups = new Set(elementAttribute(el, "groupIds"));
+      this.groupMembership.set(el, groups);
+    }
+
+    return groups;
+  }
+
   private iconParts(el: El): El[] {
     if (!elementAttribute(el, "customData")?.icon) {
       return [];
@@ -1645,12 +1661,12 @@ export class Scene {
 
     const group = elementAttribute(el, "groupIds")?.at(-1);
 
-    return this.live().filter(
-      (part) =>
-        elementAttribute(part, "customData")?.componentPart &&
-        group &&
-        elementAttribute(part, "groupIds")?.includes(group),
-    );
+    return group
+      ? this.live().filter(
+          (part) =>
+            elementAttribute(part, "customData")?.componentPart && this.groupsOf(part).has(group),
+        )
+      : [];
   }
 
   private deleteEl(el: El) {
@@ -2450,6 +2466,20 @@ export class Scene {
     const isBlock = (e: El) => this.isNode(e) || this.isNote(e);
     const live = this.live();
 
+    const membersByGroup = new Map<string, El[]>();
+
+    for (const member of live) {
+      for (const group of this.groupsOf(member)) {
+        const members = membersByGroup.get(group);
+
+        if (members) {
+          members.push(member);
+        } else {
+          membersByGroup.set(group, [member]);
+        }
+      }
+    }
+
     // An icon's own group (parts + caption) is the icon node; only groups around it count.
     const seen = new Set(
       live.flatMap((e) =>
@@ -2495,7 +2525,7 @@ export class Scene {
       }
 
       seen.add(gid);
-      const members = live.filter((m) => elementAttribute(m, "groupIds")?.includes(gid));
+      const members = membersByGroup.get(gid) ?? [];
 
       if (!members.some(isBlock)) {
         continue;

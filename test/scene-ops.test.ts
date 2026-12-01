@@ -47,6 +47,17 @@ describe("add_node", () => {
     expect(g.nodes[0].color).toBe("green");
   });
 
+  it("uses the current group when looking up an icon caption after regrouping", () => {
+    const scene = fresh();
+    applyOk(scene, [{ op: "add_node", kind: "service", label: "API", ref: "service" }]);
+    const icon = scene.resolve("service");
+    const caption = requiredTestValue(scene.boundText(icon));
+    scene.mutate(caption, { groupIds: ["other"] });
+    expect(scene.boundText(icon)).toBeUndefined();
+    scene.mutate(caption, { groupIds: [...requiredElementAttribute(icon, "groupIds"), "outer"] });
+    expect(scene.boundText(icon)?.id).toBe(caption.id);
+  });
+
   it("binds arrows to the visible icon, not a wide caption container", () => {
     const s = fresh();
     applyOk(s, [
