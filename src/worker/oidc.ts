@@ -1,9 +1,16 @@
 import * as oidc from "openid-client";
 import { HTTPException } from "hono/http-exception";
-import { AUTH_CALLBACK_PATH } from "./oauth-paths.ts";
-import { LOGIN_SECONDS, type LoginState } from "./browser-auth.ts";
+import { AUTHORIZE_ENDPOINT, AUTH_CALLBACK_PATH } from "./oauth-paths.ts";
 
 export const AUTH_ISSUER = "https://auth.aranlucas.workers.dev/api/auth";
+
+export type LoginState = {
+  state: string;
+  verifier: string;
+  nonce: string;
+  expiresAt: number;
+  returnTo: string;
+};
 
 function configuration(env: Env) {
   if (!env.AUTH_CLIENT_ID || !env.AUTH_CLIENT_SECRET) {
@@ -23,19 +30,24 @@ function configuration(env: Env) {
 function loginDestination(request: Request, returnTo: string): string {
   const url = new URL(returnTo, request.url);
 
-  return url.origin === new URL(request.url).origin && url.pathname === "/authorize"
+  return url.origin === new URL(request.url).origin && url.pathname === AUTHORIZE_ENDPOINT
     ? url.pathname + url.search
     : "/";
 }
 
-export async function startLogin(request: Request, env: Env, returnTo: string) {
+export async function startLogin(
+  request: Request,
+  env: Env,
+  returnTo: string,
+  loginSeconds: number,
+) {
   const config = await configuration(env);
 
   const login: LoginState = {
     state: oidc.randomState(),
     nonce: oidc.randomNonce(),
     verifier: oidc.randomPKCECodeVerifier(),
-    expiresAt: Date.now() + LOGIN_SECONDS * 1000,
+    expiresAt: Date.now() + loginSeconds * 1000,
     returnTo: loginDestination(request, returnTo),
   };
 
