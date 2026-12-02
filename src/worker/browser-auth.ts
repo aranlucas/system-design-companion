@@ -2,20 +2,13 @@ import { sha256 } from "../shared/identity.ts";
 import { HTTPException } from "hono/http-exception";
 
 import { takeBudget } from "./request-limits.ts";
+import type { LoginState } from "./oidc.ts";
 
 const SESSION_SECONDS = 7 * 24 * 60 * 60;
 
-export const LOGIN_SECONDS = 600;
+const LOGIN_SECONDS = 600;
 
 type BrowserSession = { userId: string; expiresAt: number };
-
-export type LoginState = {
-  state: string;
-  verifier: string;
-  nonce: string;
-  expiresAt: number;
-  returnTo: string;
-};
 
 function cookieName(request: Request, suffix: string) {
   return `${new URL(request.url).protocol === "https:" ? "__Host-" : ""}sdc-${suffix}`;
@@ -83,7 +76,7 @@ export async function browserLogin(request: Request, env: Env, returnTo = "/"): 
     20,
   );
   const { startLogin } = await import("./oidc.ts");
-  const { url, login } = await startLogin(request, env, returnTo);
+  const { url, login } = await startLogin(request, env, returnTo, LOGIN_SECONDS);
   const binding = crypto.randomUUID();
   await env.OAUTH_KV.put(`browser-login:${await sha256(binding)}`, JSON.stringify(login), {
     expirationTtl: LOGIN_SECONDS,
