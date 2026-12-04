@@ -45,7 +45,10 @@ jobs:
           - name: Build
             run: pnpm build
 
-      - name: Install browser for E2E tests
+      # GitHub's Ubuntu image supplies Chromium's runtime libraries. The E2E
+      # engine downloads its pinned headless shell before the first journey.
+      - name: Provision Chromium on local or self-hosted runners
+        if: runner.environment != 'github-hosted' || env.ACT == 'true'
         run: pnpm exec e2e-web install chromium --with-deps
 
       - name: Test whiteboard journeys
