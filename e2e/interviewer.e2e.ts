@@ -199,3 +199,82 @@ test("reliability regression: reconnect resends the equal-version local winner",
     )
     .toBe(true);
 });
+
+test("a failed interview export preserves the saved scene and reload warns about offline edits", async ({
+  app,
+  screen,
+  browser,
+  workspace,
+}) => {
+  await app.open("/d/practice?k=edit-key");
+  await expect.poll(() => workspace.connections).toBe(1);
+  await screen.getByRole("button", "Rectangle", { exact: true }).tap();
+  await browser.mouse.move(350, 250);
+  await browser.mouse.down();
+  await browser.mouse.move(550, 400);
+  await browser.mouse.up();
+  await browser.keyboard.press("Escape");
+  await expect.poll(() => workspace.elements.length).toBeGreaterThan(0);
+  const page = live.page();
+
+  const scene = () =>
+    page.evaluate(() =>
+      window.excalidrawAPI
+        ?.getSceneElements()
+        .map(({ id, x, y, width, height }) => ({ id, x, y, width, height })),
+    );
+
+  const saved = await scene();
+  workspace.remoteElements = storedElementsSchema.parse(workspace.elements.at(-1)?.elements);
+
+  // Interrupt Excalidraw's JPEG export at the browser boundary.
+  await page.evaluate(() => {
+    HTMLCanvasElement.prototype.toBlob = () => {
+      throw new Error("Interrupted screenshot");
+    };
+  });
+  await screen.getByRole("button", "Open interviewer").tap();
+  await screen.getByRole("button", "Start interview").tap();
+  await expect(screen.getByText("Interrupted screenshot", { exact: false })).toBeVisible();
+  expect(await scene()).toEqual(saved);
+
+  const dialogs: string[] = [];
+  await browser.onDialog("dismiss");
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.type());
+  });
+  await page.reload();
+  await expect.poll(scene).toEqual(saved);
+  expect(dialogs).toEqual([]);
+
+  // Hold the reconnect timer until the user has canceled navigation.
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 1000);
+  await workspace.disconnect();
+  await screen.getByRole("button", "Ellipse", { exact: true }).tap();
+  await browser.mouse.move(250, 350);
+  await browser.mouse.down();
+  await browser.mouse.move(450, 500);
+  await browser.mouse.up();
+  await page.clock.runFor(100);
+  expect(workspace.connections).toBe(2);
+  const edited = await scene();
+  expect(edited).toHaveLength(2);
+  await page.evaluate(() => location.reload());
+  await expect.poll(() => dialogs).toEqual(["beforeunload"]);
+  expect(await scene()).toEqual(edited);
+
+  await page.clock.resume();
+  await page.clock.runFor(6000);
+  await expect.poll(() => workspace.connections).toBe(3);
+  await expect
+    .poll(() => workspace.elements.at(-1)?.elements.some((element) => element.type === "ellipse"))
+    .toBe(true);
+  expect(await scene()).toEqual(edited);
+
+  workspace.remoteElements.push(...storedElementsSchema.parse(workspace.elements.at(-1)?.elements));
+  await page.reload();
+  await expect.poll(scene).toEqual(edited);
+  expect(dialogs).toEqual(["beforeunload"]);
+});
