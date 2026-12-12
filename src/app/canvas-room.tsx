@@ -49,6 +49,21 @@ const metadataSchema = z.object({ id: z.string(), name: z.string() });
 
 type ElementSignature = { version: number; versionNonce: number };
 
+function needsSend(element: ExcalidrawElement, synced: Map<string, ElementSignature>) {
+  // A click with a drawing tool leaves a zero-size element until it has a size.
+  if (!element.isDeleted && isInvisiblySmallElement(element)) {
+    return false;
+  }
+
+  const previous = synced.get(element.id);
+
+  return (
+    !previous ||
+    element.version > previous.version ||
+    (element.version === previous.version && element.versionNonce < previous.versionNonce)
+  );
+}
+
 function restoreWireElements(elements: El[]) {
   // SAFETY: restoreElements is Excalidraw's importer/normalizer for serialized elements. This bridge supplies core-validated wire records; callers only consume the library's restored output, not the asserted input.
   const restored = restoreElements(elements as ExcalidrawElement[], null);
@@ -369,18 +384,7 @@ export function useCanvasRoom(id: string, k: string, flash: (message: string) =>
     const changed: El[] = [];
 
     for (const e of a.getSceneElementsIncludingDeleted()) {
-      // A click with a drawing tool leaves a zero-size element; send it once it has a size.
-      if (!e.isDeleted && isInvisiblySmallElement(e)) {
-        continue;
-      }
-
-      const previous = synced.current.get(e.id);
-
-      if (
-        !previous ||
-        e.version > previous.version ||
-        (e.version === previous.version && e.versionNonce < previous.versionNonce)
-      ) {
+      if (needsSend(e, synced.current)) {
         changed.push(e);
         synced.current.set(e.id, { version: e.version, versionNonce: e.versionNonce });
       }
@@ -396,12 +400,23 @@ export function useCanvasRoom(id: string, k: string, flash: (message: string) =>
   };
 
   useEffect(() => {
+    // A reload discards the local scene, including edits waiting for reconnect or the send timer.
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const elements = apiRef.current?.getSceneElementsIncludingDeleted();
+
+      if (elements?.some((element) => needsSend(element, synced.current))) {
+        event.preventDefault();
+      }
+    };
+
+    window.addEventListener("beforeunload", onBeforeUnload);
     const onFocus = () => sendPresence(true);
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onFocus);
     document.addEventListener("visibilitychange", onFocus);
 
     return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
