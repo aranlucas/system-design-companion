@@ -9,6 +9,10 @@ export function ensureSchema(env: Env) {
 
   const ready = env.DB.batch([
     env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS request_budgets (key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL)",
+    ),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS request_budgets_window ON request_budgets (window)"),
+    env.DB.prepare(
       "CREATE TABLE IF NOT EXISTS chatgpt_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at INTEGER NOT NULL)",
     ),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS chatgpt_state_expiry ON chatgpt_state (expires_at)"),
