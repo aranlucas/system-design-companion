@@ -130,7 +130,7 @@ does not prove real OAuth, provider inference, or hosted MCP Apps behavior.
 Traces, screenshots, and JUnit output go to ignored `.e2e/`; CI uploads them.
 
 For bundle inspection, run `pnpm build:view`, then `pnpm exec vite build --sourcemap`.
-Inspect assets and Worker bundles separately under `.cloudflare/output/v0/workers/default/`.
+Inspect assets and Worker bundles separately under `.cloudflare/output/v1/workers/default/`.
 Run `pnpm build` afterward to return to a build without source maps.
 
 ## MCP events
