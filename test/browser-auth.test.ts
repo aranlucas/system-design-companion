@@ -52,7 +52,6 @@ beforeEach(async () => {
   db = new SQLiteD1();
   db.sql.exec(readFileSync("migrations/0001_better_auth.sql", "utf8"));
   env.env.DB = d1Adapter(db);
-  env.env.AUTH_ALLOWED_SUBS = "123";
   env.env.BETTER_AUTH_SECRET = "test-only-long-secret-for-session-signatures";
   env.env.AUTH_CLIENT_ID = "test-client";
   env.env.AUTH_CLIENT_SECRET = "test-secret";
@@ -95,7 +94,7 @@ describe("shared Auth sign-in", () => {
     expect((await request("/api/auth/login")).status).toBeGreaterThanOrEqual(400);
     expectEmpty();
   });
-  it.each(["missing ID token", "UserInfo mismatch", "disallowed subject", "missing scope"])(
+  it.each(["missing ID token", "UserInfo mismatch", "missing scope"])(
     "rejects %s before persistence",
     async (reason) => {
       const login = await start();
@@ -106,10 +105,6 @@ describe("shared Auth sign-in", () => {
 
       if (reason === "UserInfo mismatch") {
         server.options.profileSub = "456";
-      }
-
-      if (reason === "disallowed subject") {
-        env.env.AUTH_ALLOWED_SUBS = "456";
       }
 
       if (reason === "missing scope") {
@@ -125,17 +120,24 @@ describe("shared Auth sign-in", () => {
       ).toBe(reason === "UserInfo mismatch");
     },
   );
-  it("fails closed without an allowlist or HTTPS", async () => {
+  it("fails closed without HTTPS or Auth credentials", async () => {
     expect(
       (await worker.fetch(new Request("http://design.example/api/auth/login"), env.env, testCtx()))
         .status,
     ).toBe(503);
-    delete env.env.AUTH_ALLOWED_SUBS;
+    delete env.env.AUTH_CLIENT_ID;
     expect((await request("/api/auth/login")).status).toBe(503);
     expectEmpty();
   });
+  it("lets any shared Auth user sign in", async () => {
+    const login = await start();
+    server.subject("789");
+    server.options.profileSub = "789";
+    const cookie = cookies(await request(login.path, login.cookie));
+    expect((await request("/api/diagrams", cookie)).status).toBe(200);
+    expect(db.sql.prepare("select accountId from account").all()).toEqual([{ accountId: "789" }]);
+  });
   it("does not link different subjects with the same email", async () => {
-    env.env.AUTH_ALLOWED_SUBS = "123,456";
     server.options.email = "shared@example.test";
     const first = await start();
     const cookie = cookies(await request(first.path, first.cookie));
@@ -145,8 +147,6 @@ describe("shared Auth sign-in", () => {
     server.options.profileSub = "456";
     expect((await request(second.path, second.cookie)).status).toBeGreaterThanOrEqual(400);
     expect(db.sql.prepare("select accountId from account").all()).toEqual([{ accountId: "123" }]);
-    env.env.AUTH_ALLOWED_SUBS = "456";
-    expect((await request("/api/diagrams", cookie)).status).toBe(401);
   });
   it.each(["https://auth.aranlucas.workers.dev:443/api/auth", `${AUTH_ISSUER}/`])(
     "rejects discovery with non-exact issuer %s",

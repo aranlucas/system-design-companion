@@ -85,7 +85,7 @@ Only the authenticated owner can open a board, fetch images, edit or connect a s
 The original key hash and library keys remain stored but grant no access.
 
 Browser sign-in and MCP consent use the same verified shared Auth subject.
-Better Auth validates the upstream OIDC response. The Worker checks `AUTH_ALLOWED_SUBS` before provisioning and on access. The OAuth provider validates
+Better Auth validates the upstream OIDC response, and any verified shared Auth subject may sign in. MCP grants and event deliveries must belong to a shared Auth principal (`auth:<sub>`), so grants from before the migration give no access. The OAuth provider validates
 MCP bearer tokens. The MCP SDK's `authInfo` is a caller-supplied claim, so it must
 only receive the verified principal. Every MCP call requires `mcp:read`; mutations
 and view-control tools also challenge for `mcp:write`. A token does not replace the
