@@ -206,7 +206,6 @@ export function makeEnv(): TestEnv {
     BUCKET: strictFake<R2Bucket>(bucket),
     OAUTH_KV: strictFake<KVNamespace>(kv),
 
-    AUTH_ALLOWED_SUBS: "1",
     MCP_EVENT_CALLBACK_HOSTS: "receiver.example.com",
   };
 

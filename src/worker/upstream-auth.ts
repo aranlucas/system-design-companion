@@ -14,14 +14,6 @@ const profile = z.object({
   picture: z.string().nullish(),
 });
 
-export function allowedSubjects(env: Env) {
-  return new Set(
-    env.AUTH_ALLOWED_SUBS?.split(",")
-      .map((value) => value.trim())
-      .filter(Boolean),
-  );
-}
-
 export function upstream(env: Env) {
   return genericOAuth({
     config: [
@@ -50,7 +42,7 @@ export function upstream(env: Env) {
 
           const { sub, exp } = decodeJwt(tokens.idToken);
 
-          if (!sub || !exp || !allowedSubjects(env).has(sub)) {
+          if (!sub || !exp) {
             return null;
           }
 

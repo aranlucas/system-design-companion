@@ -42,7 +42,6 @@ export function browserEnv(database?: SQLiteD1) {
       .run(sub, sub, sub, expires, now, now);
   }
 
-  env.AUTH_ALLOWED_SUBS = subjects.join(",");
   env.BETTER_AUTH_SECRET = secret;
   env.AUTH_CLIENT_ID = "test-client";
   env.AUTH_CLIENT_SECRET = "test-secret";

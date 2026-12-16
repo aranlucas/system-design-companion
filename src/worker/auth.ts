@@ -1,6 +1,6 @@
 import { betterAuth } from "better-auth";
 import { HTTPException } from "hono/http-exception";
-import { AUTH_ISSUER, PROVIDER, upstream, allowedSubjects } from "./upstream-auth.ts";
+import { AUTH_ISSUER, PROVIDER, upstream } from "./upstream-auth.ts";
 
 type AccountSubject = { accountId: string };
 
@@ -8,8 +8,7 @@ export function browserAuthConfigured(env: Env) {
   return Boolean(
     env.AUTH_CLIENT_ID?.trim() &&
     env.AUTH_CLIENT_SECRET?.trim() &&
-    (env.BETTER_AUTH_SECRET?.trim().length ?? 0) >= 32 &&
-    allowedSubjects(env).size,
+    (env.BETTER_AUTH_SECRET?.trim().length ?? 0) >= 32,
   );
 }
 
@@ -18,8 +17,7 @@ export function localAuth(request: Request, env: Env, login = false) {
 
   if (!browserAuthConfigured(env) || url.protocol !== "https:") {
     throw new HTTPException(503, {
-      message:
-        "Sign-in requires HTTPS, Auth client credentials, BETTER_AUTH_SECRET and AUTH_ALLOWED_SUBS.",
+      message: "Sign-in requires HTTPS, Auth client credentials and BETTER_AUTH_SECRET.",
     });
   }
 
@@ -83,7 +81,5 @@ export async function browserUser(request: Request, env: Env) {
     .bind(session.user.id, PROVIDER)
     .first<AccountSubject>();
 
-  return account && allowedSubjects(env).has(account.accountId)
-    ? encodeURIComponent(`auth:${account.accountId}`)
-    : null;
+  return account?.accountId ? encodeURIComponent(`auth:${account.accountId}`) : null;
 }

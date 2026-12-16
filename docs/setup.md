@@ -96,9 +96,10 @@ Set these Worker secrets separately per environment (locally use ignored `.dev.v
 - `AUTH_CLIENT_ID` and `AUTH_CLIENT_SECRET` from the corresponding client.
 - `BETTER_AUTH_SECRET` generated independently for this app, e.g. `openssl rand -base64 32`.
   Keep it stable and never copy the central Auth secret.
-- `AUTH_ALLOWED_SUBS` containing comma-separated shared Auth user IDs, including
-  every intended board owner. Never use emails or local Better Auth IDs. An empty list
-  closes access. Removing a subject blocks its sessions, MCP calls and event deliveries.
+
+Any shared Auth user can sign in, and each user sees only the boards they own.
+Disabling a user in shared Auth stops new sign-ins. Their existing sessions and MCP
+grants last until they expire.
 
 The only local provider is Better Auth genericOAuth with provider ID `sidequest`.
 The Worker requires a verified RS256 ID token and matching UserInfo subject before

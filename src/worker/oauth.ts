@@ -19,13 +19,14 @@ import {
   TOKEN_ENDPOINT,
   REGISTRATION_ENDPOINT,
 } from "./oauth-paths.ts";
-import { allowedSubjects } from "./upstream-auth.ts";
 import { browserUser, browserLogin, browserAuthConfigured } from "./browser-auth.ts";
 import { toMcpPrincipal, oauthContextSchema, type McpPrincipal } from "./principal.ts";
 
-// Removing a subject must also stop previously issued grants and deliveries.
-function allowedOwner(env: Env, userId: string) {
-  return [...allowedSubjects(env)].some((sub) => encodeURIComponent(`auth:${sub}`) === userId);
+const SHARED_AUTH_PREFIX = encodeURIComponent("auth:");
+
+/** Grants and deliveries must belong to a shared Auth user, so pre-migration grants get no access. */
+export function sharedAuthOwner(userId: string) {
+  return userId.startsWith(SHARED_AUTH_PREFIX) && userId.length > SHARED_AUTH_PREFIX.length;
 }
 
 /** Everything the authorization server can grant. */
@@ -117,7 +118,7 @@ function createMcpApiHandler(handleMcp: HandleMcp): McpApiHandler {
       // ExportedHandler type does not declare it.
       const principal = toMcpPrincipal(context);
 
-      if (!allowedOwner(env, principal.userId)) {
+      if (!sharedAuthOwner(principal.userId)) {
         return new Response("Access denied.", { status: 403 });
       }
 
@@ -267,7 +268,7 @@ function notConfigured(origin: string): Response {
   return renderMessage(
     503,
     `Sign-in is not configured on this deployment. The MCP endpoint is ${origin}${MCP_ROUTE}, ` +
-      `and an administrator needs to set AUTH_CLIENT_ID, AUTH_CLIENT_SECRET, BETTER_AUTH_SECRET and AUTH_ALLOWED_SUBS.`,
+      `and an administrator needs to set AUTH_CLIENT_ID, AUTH_CLIENT_SECRET and BETTER_AUTH_SECRET.`,
   );
 }
 
@@ -357,7 +358,7 @@ export async function eventAuthorizationActive(
   authorizationId: string,
   resource: string,
 ): Promise<boolean> {
-  if (!allowedOwner(env, userId)) {
+  if (!sharedAuthOwner(userId)) {
     return false;
   }
 

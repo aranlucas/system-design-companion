@@ -7,6 +7,7 @@ import { jsonObjectSchema, rpcResultSchema, tokensSchema } from "@test/helpers/r
 // Exercise the real OAuth provider with private browser sessions and fake storage.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "@/worker/index.ts";
+import { sharedAuthOwner } from "@/worker/oauth.ts";
 import { deliverDiagramEvent } from "@/worker/events.ts";
 import { createDiagram, diagramUrl } from "@/worker/store.ts";
 import { testCtx, type TestEnv } from "@test/helpers/fakes.ts";
@@ -42,7 +43,6 @@ let upstream: ReturnType<typeof vi.fn<UpstreamFetch>>;
 
 beforeEach(() => {
   env = browserEnv();
-  env.env.AUTH_ALLOWED_SUBS = "123,456";
   env.env.BETTER_AUTH_SECRET = "test-only-long-secret-for-session-signatures";
   env.env.AUTH_CLIENT_ID = "upstream-client";
   env.env.AUTH_CLIENT_SECRET = "upstream-secret";
@@ -258,10 +258,11 @@ describe("OAuth authorization", () => {
     expect(response.headers.get("WWW-Authenticate")).toContain('scope="mcp:read"');
   });
 
-  it("denies a previously issued grant after allowlist removal", async () => {
-    const { tokens: issued } = await tokens();
-    delete env.env.AUTH_ALLOWED_SUBS;
-    expect((await rpc(issued.access_token, "events/list")).status).toBe(403);
+  it("gives grants only to shared Auth users", () => {
+    expect(sharedAuthOwner(encodeURIComponent("auth:123"))).toBe(true);
+    expect(sharedAuthOwner(encodeURIComponent("auth:"))).toBe(false);
+    expect(sharedAuthOwner(encodeURIComponent("github:123"))).toBe(false);
+    expect(sharedAuthOwner("auth:123")).toBe(false);
   });
 
   it("challenges an expired issued token and accepts a refreshed token without upstream Auth", async () => {
