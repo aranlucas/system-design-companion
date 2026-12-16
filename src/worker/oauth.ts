@@ -1,3 +1,4 @@
+import { sha256 } from "../shared/identity.ts";
 import { z } from "zod";
 // OAuth 2.1 authorization for the MCP endpoint.
 //
@@ -170,7 +171,9 @@ async function startAuthorization(
 ): Promise<Response> {
   const authRequest = await oauth.parseAuthRequest(request);
 
-  if (!(await browserUser(request, env))) {
+  const user = await browserUser(request, env);
+
+  if (!user) {
     const url = new URL(request.url);
 
     return browserLogin(request, env, url.pathname + url.search);
@@ -179,7 +182,13 @@ async function startAuthorization(
   const consent = await oauth.describeConsent(authRequest);
 
   // Only issue the one-time handle once the client can be shown to the user.
-  return consentPage(consent, await oauth.beginConsent(authRequest), origin);
+  const transaction = await oauth.beginConsent(authRequest);
+  // Match the provider's ten-minute TTL without persisting its decryption handle.
+  await env.OAUTH_KV.put(`consent-sub:${await sha256(transaction.handle)}`, user, {
+    expirationTtl: 600,
+  });
+
+  return consentPage(consent, transaction, origin);
 }
 
 /** POST /authorize: the user pressed Allow or Deny. */
@@ -200,22 +209,27 @@ async function decide(request: Request, env: Env, oauth: OAuthHelpers): Promise<
     return new Response(null, { status: 302, headers });
   }
 
+  const user = await browserUser(request, env);
+
+  if (!user) {
+    return renderMessage(401, "Your sign-in expired. Restart authorization to continue.");
+  }
+
+  const subject = await env.OAUTH_KV.get(`consent-sub:${await sha256(handle)}`);
+
+  if (subject !== user) {
+    return renderMessage(403, "Consent expired or the account changed. Restart authorization.");
+  }
+
   // The page decides the scope, but only from what the server supports.
   const scope = form
     .getAll("scope")
     .map(String)
     .filter((s) => SCOPES_SUPPORTED.includes(s));
 
-  const [approved, existingUser] = await Promise.all([
-    oauth.approveConsent(request, handle, { scope }),
-    browserUser(request, env),
-  ]);
+  const approved = await oauth.approveConsent(request, handle, { scope });
 
-  if (existingUser) {
-    return completeUserAuthorization(existingUser, approved.request, approved.headers, oauth);
-  }
-
-  return renderMessage(401, "Your sign-in expired. Restart authorization to continue.");
+  return completeUserAuthorization(user, approved.request, approved.headers, oauth);
 }
 
 type AuthorizationRequest = Parameters<OAuthHelpers["completeAuthorization"]>[0]["request"];

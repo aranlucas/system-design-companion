@@ -114,7 +114,14 @@ async function consent(scope = "mcp:read mcp:write", registeredClientId?: string
   const html = await page.text();
   const handle = requiredTestValue(/name="handle" value="([^"]+)"/.exec(html))[1];
 
-  return { clientId, verifier, handle, cookie: `${sessionCookie}; ${cookies(page)}`, html };
+  return {
+    clientId,
+    verifier,
+    handle,
+    sessionCookie,
+    cookie: `${sessionCookie}; ${cookies(page)}`,
+    html,
+  };
 }
 
 async function authorize(scope = "mcp:read mcp:write", clientId?: string): Promise<Authorization> {
@@ -466,11 +473,43 @@ describe("OAuth authorization", () => {
     expect(rejected.headers.get("WWW-Authenticate")).toContain('error="invalid_token"');
   });
 
+  it("rejects approval after switching accounts in the same browser", async () => {
+    const started = await consent();
+    const token = crypto.randomUUID();
+    await env.kv.put(
+      `browser-session:${await sha256(token)}`,
+      JSON.stringify({ userId: "auth%3A456", expiresAt: Date.now() + 3600_000 }),
+    );
+
+    const response = await call("/authorize", {
+      method: "POST",
+      headers: {
+        cookie: started.cookie.replace(started.sessionCookie, `__Host-sdc-session=${token}`),
+      },
+      body: new URLSearchParams({ handle: started.handle, decision: "allow", scope: "mcp:read" }),
+    });
+
+    expect(response.status).toBe(403);
+    expect(response.headers.has("location")).toBe(false);
+  });
+
+  it("rejects approval without a signed-in session", async () => {
+    const started = await consent();
+
+    const response = await call("/authorize", {
+      method: "POST",
+      body: new URLSearchParams({ handle: started.handle, decision: "allow", scope: "mcp:read" }),
+    });
+
+    expect(response.status).toBe(401);
+  });
+
   it("rejects a consent POST without its browser binding cookie", async () => {
     const started = await consent();
 
     const response = await call("/authorize", {
       method: "POST",
+      headers: { cookie: started.sessionCookie },
       body: new URLSearchParams({
         handle: started.handle,
         decision: "allow",
