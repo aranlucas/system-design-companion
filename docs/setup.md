@@ -205,6 +205,7 @@ ChatGPT sessions. The server refuses to enable ChatGPT login without this secret
 The SDK signs its HttpOnly session cookie and encrypts account tokens before our
 D1 adapter stores them. Sessions and rate counters are shared across Workers,
 expired records are removed on writes, and Disconnect deletes the session.
+The ChatGPT login, session and proxy endpoints require an active shared Auth browser session.
 ChatGPT connects the interviewer to the user's plan. It does not authenticate the
 homepage library or MCP clients; those use Auth. Homepage **Sign out** clears the
 app session and ChatGPT connection. Sidebar **Disconnect** clears only the

@@ -24,6 +24,8 @@ let workspace = "test-account";
 
 let upstream: ReturnType<typeof vi.fn<typeof fetch>>;
 
+const shared = "__Host-sdc-session=11111111-1111-1111-1111-111111111111";
+
 function request(
   path: string,
   cookie = "",
@@ -118,24 +120,50 @@ afterEach(() => {
   database.sql.close();
 });
 
+function signedIn(path: string, cookie = "", method = "GET", body?: string, origin = ORIGIN) {
+  return request(path, cookie ? `${shared}; ${cookie}` : shared, method, body, origin);
+}
+
 async function connect() {
-  const response = await request("/api/chatgpt/login", "", "POST");
+  const response = await signedIn("/api/chatgpt/login", "", "POST");
   expect(response.status).toBe(200);
   expect(pendingSchema.parse(await response.json()).userCode).toBe("ABCD-1234");
   expect(response.headers.get("Set-Cookie")).toContain("HttpOnly");
   expect(response.headers.get("Set-Cookie")).toContain("Secure");
   const cookie = requiredTestValue(response.headers.get("Set-Cookie")).split(";")[0];
   expect(
-    statusSchema.parse(await (await request("/api/chatgpt/status", cookie)).json()).status,
+    statusSchema.parse(await (await signedIn("/api/chatgpt/status", cookie)).json()).status,
   ).toBe("authenticated");
 
   return cookie;
 }
 
 describe("ChatGPT plan sessions", () => {
+  it("blocks device login without shared sign-in", async () => {
+    expect((await request("/api/chatgpt/login", "", "POST")).status).toBe(401);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("blocks ChatGPT credentials alone before proxying", async () => {
+    const cookie = await connect();
+    upstream.mockClear();
+    expect((await request("/api/chatgpt/session", cookie)).status).toBe(401);
+    expect(
+      (
+        await request(
+          "/api/chatgpt/responses",
+          cookie,
+          "POST",
+          JSON.stringify({ model: "gpt-5.5", input: "Hello" }),
+        )
+      ).status,
+    ).toBe(401);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
   it("uses the SDK device flow, keeps tokens encrypted in D1 and exposes only a session cookie", async () => {
     const cookie = await connect();
-    const response = await request("/api/chatgpt/session", cookie);
+    const response = await signedIn("/api/chatgpt/session", cookie);
     const publicSession = await response.text();
     expect(publicSession).toContain("authenticated");
     expect(publicSession).not.toContain("test-refresh-token");
@@ -150,7 +178,7 @@ describe("ChatGPT plan sessions", () => {
       (await chatgptAuth(freshEnv).getSession(new Request(ORIGIN, { headers: { Cookie: cookie } })))
         .status,
     ).toBe("authenticated");
-    expect(await (await request("/api/chatgpt/models", cookie)).json()).toEqual({
+    expect(await (await signedIn("/api/chatgpt/models", cookie)).json()).toEqual({
       models: ["gpt-5.5"],
     });
   });
@@ -159,7 +187,7 @@ describe("ChatGPT plan sessions", () => {
     const cookie = await connect();
     const calls = upstream.mock.calls.length;
 
-    const response = await request(
+    const response = await signedIn(
       "/api/chatgpt/responses",
       cookie,
       "POST",
@@ -193,7 +221,7 @@ describe("ChatGPT plan sessions", () => {
     expect(logout.headers.getSetCookie().some((value) => value.startsWith("lwc_session="))).toBe(
       true,
     );
-    expect(await (await request("/api/chatgpt/session", cookie)).json()).toMatchObject({
+    expect(await (await signedIn("/api/chatgpt/session", cookie)).json()).toMatchObject({
       status: "unauthenticated",
     });
   });
@@ -201,7 +229,7 @@ describe("ChatGPT plan sessions", () => {
   it("proxies responses with server-held credentials and removes the session on disconnect", async () => {
     const cookie = await connect();
 
-    const response = await request(
+    const response = await signedIn(
       "/api/chatgpt/responses",
       cookie,
       "POST",
@@ -218,25 +246,25 @@ describe("ChatGPT plan sessions", () => {
     );
 
     expect(new Headers(responseRequest[1]?.headers).get("Authorization")).toBe(`Bearer ${token()}`);
-    await request("/api/chatgpt/logout", cookie, "POST");
+    await signedIn("/api/chatgpt/logout", cookie, "POST");
     expect(
-      statusSchema.parse(await (await request("/api/chatgpt/session", cookie)).json()).status,
+      statusSchema.parse(await (await signedIn("/api/chatgpt/session", cookie)).json()).status,
     ).toBe("unauthenticated");
-    expect((await request("/api/chatgpt/models", cookie)).status).toBe(401);
-    expect((await request("/api/chatgpt/responses", cookie, "POST", "{}")).status).toBe(401);
+    expect((await signedIn("/api/chatgpt/models", cookie)).status).toBe(401);
+    expect((await signedIn("/api/chatgpt/responses", cookie, "POST", "{}")).status).toBe(401);
   });
 
   it("rejects cross-origin login and logout and refuses an unconfigured deployment", async () => {
     expect(
-      (await request("/api/chatgpt/login", "", "POST", undefined, "https://attacker.example"))
+      (await signedIn("/api/chatgpt/login", "", "POST", undefined, "https://attacker.example"))
         .status,
     ).toBe(403);
     expect(
-      (await request("/api/chatgpt/logout", "", "POST", undefined, "https://attacker.example"))
+      (await signedIn("/api/chatgpt/logout", "", "POST", undefined, "https://attacker.example"))
         .status,
     ).toBe(403);
     delete env.env.LWC_SECRET;
-    expect((await request("/api/chatgpt/login", "", "POST")).status).toBe(503);
+    expect((await signedIn("/api/chatgpt/login", "", "POST")).status).toBe(503);
     expect(upstream).not.toHaveBeenCalled();
   });
 

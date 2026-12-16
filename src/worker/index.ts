@@ -73,6 +73,7 @@ app.get("/api/auth/login", (c) => browserLogin(c.req.raw, c.env));
 
 app.all("/api/chatgpt/*", async (c) => {
   c.header("Cache-Control", "no-store");
+  await requireBrowserUser(c.req.raw, c.env);
 
   if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
     requireSameOrigin(c.req.raw);

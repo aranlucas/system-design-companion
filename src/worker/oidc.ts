@@ -12,18 +12,24 @@ export type LoginState = {
   returnTo: string;
 };
 
-function configuration(env: Env) {
+async function configuration(env: Env) {
   if (!env.AUTH_CLIENT_ID || !env.AUTH_CLIENT_SECRET) {
     throw new HTTPException(503, { message: "Auth sign-in is not configured." });
   }
 
-  return oidc.discovery(
+  const config = await oidc.discovery(
     new URL(AUTH_ISSUER),
     env.AUTH_CLIENT_ID,
     { id_token_signed_response_alg: "RS256" },
     oidc.ClientSecretBasic(env.AUTH_CLIENT_SECRET),
     { timeout: 10, execute: [oidc.enableNonRepudiationChecks] },
   );
+
+  if (config.serverMetadata().issuer !== AUTH_ISSUER) {
+    throw new HTTPException(502, { message: "Unexpected Auth issuer." });
+  }
+
+  return config;
 }
 
 /** Only diagram pages, the homepage and our MCP consent route can be resumed after sign-in. */
