@@ -240,13 +240,18 @@ describe("ChatGPT plan sessions", () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  it("requires the board capability before returning interviewer context", async () => {
-    const board = await createDiagram(env.env, "Practice");
-    const response = await request(`/api/d/${board.id}/interview-context?k=${board.key}`);
+  it("requires the board owner before returning interviewer context", async () => {
+    const board = await createDiagram(env.env, "Practice", undefined, "github%3A1");
+
+    const response = await request(
+      `/api/d/${board.id}/interview-context`,
+      "__Host-sdc-session=11111111-1111-1111-1111-111111111111",
+    );
+
     expect(response.status).toBe(200);
     expect(z.object({ scene: z.string() }).parse(await response.json()).scene).toContain(
       "Practice",
     );
-    expect((await request(`/api/d/${board.id}/interview-context?k=wrong`)).status).toBe(403);
+    expect((await request(`/api/d/${board.id}/interview-context?k=wrong`)).status).toBe(401);
   });
 });

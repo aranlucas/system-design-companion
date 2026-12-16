@@ -26,8 +26,16 @@ function configuration(env: Env) {
   );
 }
 
-/** Only the homepage and our MCP consent route can be resumed after sign-in. */
+/** Only diagram pages, the homepage and our MCP consent route can be resumed after sign-in. */
 function loginDestination(request: Request, returnTo: string): string {
+  if (/^\/d\/[A-Za-z0-9_-]+$/.test(returnTo)) {
+    return returnTo;
+  }
+
+  if (!returnTo.startsWith("/") || returnTo.startsWith("//") || returnTo.includes("\\")) {
+    return "/";
+  }
+
   const url = new URL(returnTo, request.url);
 
   return url.origin === new URL(request.url).origin && url.pathname === AUTHORIZE_ENDPOINT

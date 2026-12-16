@@ -12,7 +12,7 @@ flowchart LR
   Worker --> Room[One DiagramRoom per board]
   Room --> Scene[Pure scene engine]
   Room --> SQL[(DO SQLite: live scene)]
-  Worker --> D1[(D1: index, owners, capability keys)]
+  Worker --> D1[(D1: index, owners, inactive legacy keys)]
   Room --> D1
   Room --> R2[(R2: snapshots, templates, files)]
   Room -. signed webhooks .-> Receiver[MCP event receiver]
@@ -20,7 +20,7 @@ flowchart LR
 
 HTTP and MCP use the same room operations; persistence, undo, and collaboration
 must converge there. Scene transformations have no I/O. MCP is stateless: every
-board tool receives a share link rather than a server-side agent session.
+board tool receives a diagram URL rather than a server-side agent session.
 
 D1 schema creation happens on first use in `src/worker/store.ts`; a fresh database
 needs no separate migration command. D1 also stores snapshot metadata, event
@@ -76,15 +76,14 @@ baseline is frozen (see [product constraints](../PRODUCT.md#capabilities-and-con
 
 Screenshots, Mermaid conversion, and focus/point need a real Excalidraw tab. The
 room targets the most recently focused tab, waits briefly for reconnect, then
-reports “open the share link” if none exists. Targeting every tab could return
+reports “open the diagram URL” if none exists. Targeting every tab could return
 another person's selection or viewport. Focus/point changes no scene elements
 and creates no version. Semantic reads and edits work without an open tab.
 
 ## Identity and board access
 
-A board link is an editing capability. Both its original key hash and its
-server-managed library key can authorize access; neither should appear in logs.
-Links do not provide a read-only tier or key rotation.
+Only the authenticated owner can open a board, fetch images, edit or connect a socket.
+The original key hash and library keys remain stored but grant no access.
 
 Browser sign-in and MCP consent use the same verified shared Auth subject.
 `openid-client` validates the upstream OIDC response; the OAuth provider validates
@@ -94,9 +93,8 @@ and view-control tools also challenge for `mcp:write`. A token does not replace 
 board link.
 
 Private libraries and saved templates are owner-scoped. Saving a template requires
-ownership of the source board. Shared-link collaborators can draw without signing
-in, but cannot delete the owner's board. Legacy boards remain accessible by their
-original links and require explicit operator ownership assignment; never infer an
+ownership of the source board. Legacy boards without owners require explicit
+operator ownership assignment. Never infer an
 owner from the first visitor or merge identities by email.
 
 Deletion requires an authenticated owner and same-origin HTTP request. It records
@@ -136,9 +134,9 @@ Those reports describe version-specific behavior, not guarantees for every host.
 
 ## MCP events
 
-Subscriptions use the same capability verification as tools and bind to the
+Subscriptions use the same ownership verification as tools and bind to the
 OAuth principal and original consent grant. Before every delivery attempt, the
-server rechecks expiry, cancellation, current capability hash, and the grant.
+server rechecks expiry, cancellation, current ownership, and the grant.
 Another installation cannot unsubscribe or rotate that subscription's secret.
 KV grant revocation has KV's consistency delay.
 

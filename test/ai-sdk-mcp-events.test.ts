@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { promiseResult } from "@/shared/promise-result.ts";
 import { handleMcp } from "@/worker/mcp.ts";
 import { resetVerificationCache } from "@/worker/events.ts";
-import { createDiagram, shareLink } from "@/worker/store.ts";
+import { createDiagram, diagramUrl } from "@/worker/store.ts";
 import { DiagramRoom } from "@/worker/room.ts";
 import { makeEnv, makeRoomCtx, makeWs, testPrincipal } from "@test/helpers/fakes.ts";
 
@@ -86,8 +86,8 @@ describe("AI SDK MCP Events interoperability", () => {
         "diagram.renamed",
         "diagram.checkpointed",
       ]);
-      const diagram = await createDiagram(env.env, "Watched");
-      const link = shareLink("https://design.example", diagram.id, diagram.key);
+      const diagram = await createDiagram(env.env, "Watched", undefined, testPrincipal().userId);
+      const link = diagramUrl("https://design.example", diagram.id);
 
       const subscriptions = await Promise.all(
         ["diagram.changed", "diagram.renamed", "diagram.checkpointed"].map((name) =>

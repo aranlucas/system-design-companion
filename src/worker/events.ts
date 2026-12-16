@@ -18,7 +18,7 @@ import { z } from "zod";
 import { boundedResponse } from "./bounded-response.ts";
 import { callbackAllowed, checkCallbackDestination } from "./webhook-destination.ts";
 import type { McpPrincipal } from "./principal.ts";
-import { parseLink, verifyKey } from "./store.ts";
+import { parseLink, ownedDiagram } from "./store.ts";
 
 /** Implementation-defined JSON-RPC codes from the MCP Events draft. */
 const ERR_NOT_FOUND = -32011;
@@ -145,7 +145,7 @@ type SubscribeRequest = z.infer<typeof subscribeParams>;
 type UnsubscribeRequest = z.infer<typeof unsubscribeParams>;
 
 const diagramArguments = z.strictObject({
-  diagram: z.string().min(1).describe("The diagram share link, e.g. https://…/d/<id>?k=<key>."),
+  diagram: z.string().min(1).describe("The diagram URL, e.g. https://…/d/<id>."),
 });
 
 const changedArguments = diagramArguments.extend({
@@ -160,7 +160,7 @@ type EventArguments = z.infer<typeof changedArguments>;
 export const EVENT_TYPES: EventType[] = [
   eventType(
     "diagram.changed",
-    "Someone edited a diagram you are watching. Call get_scene with the same share link to see what changed.",
+    "Someone edited a diagram you are watching. Call get_scene with the same diagram URL to see what changed.",
     changedArguments,
     z.strictObject({
       diagram_id: z.string(),
@@ -260,12 +260,12 @@ async function subscribe(env: Env, principal: McpPrincipal, params: SubscribeReq
   const args = validateArguments(params.name, params.arguments);
   const parsed = requiredValue(parseLink(args.diagram), "parseLink(args.diagram)");
 
-  if (!(await verifyKey(env, parsed.id, parsed.key))) {
+  if (!(await ownedDiagram(env, parsed.id, principal.userId))) {
     throw protocolError(ERR_FORBIDDEN, "Forbidden", { reason: "diagram link is not valid" });
   }
 
   const diagramId = parsed.id;
-  const keyHash = await sha256(parsed.key);
+  const keyHash = await sha256(principal.userId);
   const includeAgent = args.include_agent === true;
   await ensureSchema(env);
 
@@ -360,7 +360,7 @@ async function unsubscribe(env: Env, principal: McpPrincipal, params: Unsubscrib
     params.delivery.url,
     params.name,
     parsed.id,
-    await sha256(parsed.key),
+    await sha256(principal.userId),
     args.include_agent === true,
   );
 
@@ -372,7 +372,7 @@ async function unsubscribe(env: Env, principal: McpPrincipal, params: Unsubscrib
 /**
  * The subscription key from the spec: principal, delivery URL, event name and
  * arguments, compared by canonical JSON. Arguments contribute the diagram id and
- * filters rather than the raw link, so the capability key never reaches storage.
+ * filters. The legacy key_hash field now holds a digest of the owner identity.
  */
 async function subscriptionId(
   principal: McpPrincipal,
@@ -702,10 +702,6 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-type AccessKeyRow = { access_key: string };
-
-type KeyHashRow = { key_hash: string; is_template: number };
-
 function validateArguments(
   name: string,
   args: Record<string, JsonValue> | undefined,
@@ -717,7 +713,7 @@ function validateArguments(
   }
 
   if (!parseLink(result.data.diagram)) {
-    throw invalidParams("diagram must be a valid share link");
+    throw invalidParams("diagram must be a valid diagram URL");
   }
 
   return result.data;
@@ -778,7 +774,7 @@ async function removeSubscription(env: Env, id: string): Promise<void> {
   await env.DB.prepare("DELETE FROM mcp_event_subscriptions WHERE id = ?").bind(id).run();
 }
 
-/** Recheck consent, capability, expiry and unsubscribe before every delivery attempt. */
+/** Recheck consent, ownership, expiry and unsubscribe before every delivery attempt. */
 async function activeSubscription(env: Env, sub: Subscription): Promise<Subscription | null> {
   const current = await env.DB.prepare("SELECT * FROM mcp_event_subscriptions WHERE id = ?")
     .bind(sub.id)
@@ -788,28 +784,13 @@ async function activeSubscription(env: Env, sub: Subscription): Promise<Subscrip
     return null;
   }
 
-  const key = await env.DB.prepare(
-    "SELECT key_hash, is_template FROM diagrams WHERE id = ? AND NOT EXISTS (SELECT 1 FROM deleted_diagrams WHERE diagram_id = ?)",
-  )
-    .bind(sub.diagramId, sub.diagramId)
-    .first<KeyHashRow>();
-
-  const library =
-    key && !key.is_template && key.key_hash !== sub.keyHash
-      ? await env.DB.prepare("SELECT access_key FROM diagram_library WHERE diagram_id = ?")
-          .bind(sub.diagramId)
-          .first<AccessKeyRow>()
-      : null;
-
-  const capabilityActive =
-    key &&
-    (key.key_hash === sub.keyHash ||
-      (library && (await sha256(library.access_key)) === sub.keyHash));
+  const owner = await ownedDiagram(env, sub.diagramId, sub.userId);
 
   const { eventAuthorizationActive } = await import("./oauth.ts");
 
   if (
-    !capabilityActive ||
+    !owner ||
+    sub.keyHash !== (await sha256(sub.userId)) ||
     !(await eventAuthorizationActive(env, sub.userId, sub.authorizationId, sub.resource))
   ) {
     await removeSubscription(env, sub.id);

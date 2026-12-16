@@ -32,8 +32,8 @@ function cookies(response: Response) {
     .join("; ");
 }
 
-async function start() {
-  const response = await request("/api/auth/login");
+async function start(route = "/api/auth/login") {
+  const response = await request(route);
   expect(response.status).toBe(302);
   const destination = new URL(requiredTestValue(response.headers.get("Location")));
   server.authorize(destination);
@@ -53,6 +53,12 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("shared Auth sign-in", () => {
+  it("resumes a diagram without the legacy key or an external redirect", async () => {
+    const login = await start("/d/abcdefgh?k=old&return=//evil.example");
+    const response = await request(login.path, login.cookie);
+    expect(response.headers.get("Location")).toBe("/d/abcdefgh");
+  });
+
   it("uses OIDC PKCE, verifies a signed identity, creates a private session and logs out", async () => {
     const login = await start();
     expect(login.destination.origin).toBe("https://auth.aranlucas.workers.dev");

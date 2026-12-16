@@ -35,7 +35,7 @@ test("drawing changes reach the interviewer, view changes do not, and answers st
   browser,
   workspace,
 }) => {
-  await app.open("/d/practice?k=edit-key");
+  await app.open("/d/practice");
   await screen.getByRole("button", "Open interviewer").tap();
   await screen.getByRole("button", "Start interview").tap();
   await expect(screen.getByText("Question 1:", { exact: false })).toBeVisible();
@@ -69,7 +69,7 @@ test("pausing holds drawing changes until the interview resumes", async ({
   browser,
   workspace,
 }) => {
-  await app.open("/d/practice?k=edit-key");
+  await app.open("/d/practice");
   await screen.getByRole("button", "Open interviewer").tap();
   await screen.getByRole("button", "Start interview").tap();
   await expect(screen.getByText("Question 1:", { exact: false })).toBeVisible();
@@ -94,7 +94,7 @@ test("a failed model response can be retried without losing the conversation", a
   workspace,
 }) => {
   workspace.failResponse = true;
-  await app.open("/d/practice?k=edit-key");
+  await app.open("/d/practice");
   await screen.getByRole("button", "Open interviewer").tap();
   await screen.getByRole("button", "Start interview").tap();
   await expect(screen.getByRole("button", "Retry response")).toBeVisible();
@@ -106,7 +106,7 @@ test("a failed model response can be retried without losing the conversation", a
 
 test("the interviewer is usable from the mobile canvas menu", async ({ app, screen, browser }) => {
   await browser.setViewport({ width: 390, height: 844 });
-  await app.open("/d/practice?k=edit-key");
+  await app.open("/d/practice");
   await screen.getByRole("button", "Canvas menu").tap();
   await screen.getByRole("menuitem", "Interviewer").tap();
   await screen.getByRole("button", "Start interview").tap();
@@ -123,7 +123,7 @@ test("the fixed model starts an interview without model discovery", async ({
   workspace,
 }) => {
   workspace.failModels = true;
-  await app.open("/d/practice?k=edit-key");
+  await app.open("/d/practice");
   await screen.getByRole("button", "Open interviewer").tap();
   await expect(screen.getByRole("button", "Start interview")).toBeEnabled();
   await screen.getByRole("button", "Start interview").tap();
@@ -141,7 +141,7 @@ test("reliability regression: reconnect resends the equal-version local winner",
   screen,
   workspace,
 }) => {
-  await app.open("/d/practice?k=edit-key");
+  await app.open("/d/practice");
   await expect.poll(() => workspace.connections).toBe(1);
   await screen.getByRole("button", "Rectangle", { exact: true }).tap();
   await browser.mouse.move(350, 250);
@@ -206,7 +206,7 @@ test("a failed interview export preserves the saved scene and reload warns about
   browser,
   workspace,
 }) => {
-  await app.open("/d/practice?k=edit-key");
+  await app.open("/d/practice");
   await expect.poll(() => workspace.connections).toBe(1);
   await screen.getByRole("button", "Rectangle", { exact: true }).tap();
   await browser.mouse.move(350, 250);

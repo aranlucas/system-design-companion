@@ -56,7 +56,9 @@ jobs:
 
       - name: Reproduce storage and protocol defects on audit baseline
         run: |
-          # Native git and runner filtering keep reproduction in CI without a custom script.
+          # The historical audit predates owner-only URLs. Pair its fixtures and clients
+          # with the last compatible revision after testing the current tree above.
+          git restore --source=12d918757a4922d43c63581867caa4bd2442a384 -- src test e2e
           for file in src/worker/room.ts src/worker/store.ts src/worker/events.ts src/worker/socket-schema.ts src/app/canvas.tsx; do
             git show 6a6c919:$file > "$file"
           done
@@ -97,7 +99,7 @@ jobs:
 
       - name: Restore audited implementation
         if: always()
-        run: git restore src/worker/room.ts src/worker/store.ts src/worker/events.ts src/worker/socket-schema.ts src/app/canvas.tsx
+        run: git restore -- src test e2e
 
       - name: Upload baseline regression evidence
         if: always()

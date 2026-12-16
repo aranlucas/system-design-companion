@@ -11,7 +11,7 @@ import {
   listTemplates,
   ownsDiagram,
   saveAsTemplate,
-  verifyKey,
+  ownedDiagram,
 } from "@/worker/store.ts";
 import { makeEnv } from "@test/helpers/fakes.ts";
 import { d1Adapter } from "@test/helpers/d1-adapter.ts";
@@ -101,7 +101,7 @@ describe("creation publication and compensation", () => {
     const created = await creating;
     expect(visible.items).toEqual([]);
     expect(owned).toBe(false);
-    expect(await verifyKey(env, created.id, created.key)).toMatchObject({ name: "Ready" });
+    expect(await ownedDiagram(env, created.id, owner)).toMatchObject({ name: "Ready" });
     expect(await ownsDiagram(env, created.id, owner)).toBe(true);
     expect(await requiredTestValue(rooms.get(created.id)).info()).toMatchObject({
       id: created.id,
@@ -321,17 +321,9 @@ describe("creation publication and compensation", () => {
       const { env, bucket, db, source } = await sourceWithImages();
       // Simulate a lost publication acknowledgement, after the transaction committed.
       const batch = db.batch.bind(db);
-      let accessKey = "";
+
       vi.spyOn(db, "batch").mockImplementationOnce(async (statements) => {
         await batch(statements);
-
-        if (!template) {
-          accessKey = requiredTestValue(
-            (await listDiagrams(env, 50, undefined, owner)).items.find(
-              (item) => item.name === "Retry",
-            ),
-          ).key;
-        }
 
         throw new Error("lost acknowledgement");
       });
@@ -348,7 +340,7 @@ describe("creation publication and compensation", () => {
       const row = db.sql.prepare("SELECT id FROM diagrams WHERE name = 'Retry'").get();
       const id = String(requiredTestValue(row).id);
       expect((await listTemplates(env, owner)).some((item) => item.id === id)).toBe(false);
-      expect(await verifyKey(env, id, accessKey)).toBeNull();
+      expect(await ownedDiagram(env, id, owner)).toBeNull();
 
       const hiddenTemplates = template ? [id] : [];
       await Promise.all(

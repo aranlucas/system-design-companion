@@ -54,6 +54,8 @@ type MetaRow = { k: string; v: string };
 type FocusResult = { mode: string; visible: boolean; elementIds: string[] };
 
 interface TabState {
+  /** Absent on sockets admitted by the retired public-link flow. */
+  ownerVerified: true;
   /** Stable per-socket id, used as the Excalidraw collaborator id. */
   sid: string;
   username?: string;
@@ -261,7 +263,7 @@ export class DiagramRoom extends DurableObject<Env> {
     const data = JSON.stringify(msg);
 
     for (const ws of this.ctx.getWebSockets()) {
-      if (ws === except) {
+      if (ws === except || !tabState(ws).ownerVerified) {
         continue;
       }
 
@@ -397,8 +399,13 @@ export class DiagramRoom extends DurableObject<Env> {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
-      const others = this.ctx.getWebSockets().filter((ws) => ws !== server);
+
+      const others = this.ctx
+        .getWebSockets()
+        .filter((ws) => ws !== server && tabState(ws).ownerVerified);
+
       server.serializeAttachment({
+        ownerVerified: true,
         sid: crypto.randomUUID(),
         selection: [],
         focusedAt: 0,
@@ -440,6 +447,12 @@ export class DiagramRoom extends DurableObject<Env> {
 
   private handleSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     if (this.deleted) {
+      return;
+    }
+
+    if (!tabState(ws).ownerVerified) {
+      ws.close(1008, "Sign in again");
+
       return;
     }
 
@@ -513,6 +526,7 @@ export class DiagramRoom extends DurableObject<Env> {
         const focusedAt = msg.focused ? Date.now() : prev.focusedAt;
 
         const next: TabState = {
+          ownerVerified: true,
           sid: prev.sid,
           username: msg.username === "" ? undefined : msg.username?.slice(0, 40),
           selection: msg.selection,
@@ -578,7 +592,7 @@ export class DiagramRoom extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const state = tabState(ws);
 
-      if (!best || state.focusedAt > best.state.focusedAt) {
+      if (state.ownerVerified && (!best || state.focusedAt > best.state.focusedAt)) {
         best = { ws, state };
       }
     }
@@ -605,7 +619,7 @@ export class DiagramRoom extends DurableObject<Env> {
 
     if (!tab) {
       throw new Error(
-        "No canvas tab is open for this diagram. Ask the user to open the share link.",
+        "No canvas tab is open for this diagram. Ask the user to open the diagram URL.",
       );
     }
 

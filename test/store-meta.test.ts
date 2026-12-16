@@ -7,21 +7,20 @@ describe("parseLink", () => {
   it("parses full share links", () => {
     expect(parseLink("https://foo.workers.dev/d/abcDEFGH?k=key-123_456")).toEqual({
       id: "abcDEFGH",
-      key: "key-123_456",
     });
   });
 
   it("parses paths, bare pairs and links with extra params", () => {
-    expect(parseLink("/d/abcDEFGH?k=secret1")).toEqual({ id: "abcDEFGH", key: "secret1" });
-    expect(parseLink("abcDEFGH?k=secret1")).toEqual({ id: "abcDEFGH", key: "secret1" });
-    expect(parseLink("/d/abcDEFGH?foo=1&k=secret1")).toEqual({ id: "abcDEFGH", key: "secret1" });
+    expect(parseLink("/d/abcDEFGH?k=secret1")).toEqual({ id: "abcDEFGH" });
+    expect(parseLink("abcDEFGH?k=secret1")).toEqual({ id: "abcDEFGH" });
+    expect(parseLink("/d/abcDEFGH?foo=1&k=secret1")).toEqual({ id: "abcDEFGH" });
   });
 
-  it("rejects garbage, short ids and missing keys", () => {
+  it("rejects garbage, short ids and ignores keys", () => {
     expect(parseLink("hello")).toBeNull();
     expect(parseLink("abc?k=secret1")).toBeNull();
-    expect(parseLink("/d/abcDEFGH")).toBeNull();
-    expect(parseLink("/d/abcDEFGH?k=")).toBeNull();
+    expect(parseLink("/d/abcDEFGH")).toEqual({ id: "abcDEFGH" });
+    expect(parseLink("/d/abcDEFGH?k=")).toEqual({ id: "abcDEFGH" });
   });
 });
 

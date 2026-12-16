@@ -120,8 +120,8 @@ export function Home() {
                 </p>
               )}
               <p className="muted">
-                Sign in to create diagrams and open your private library. Anyone with a diagram’s
-                share link can still collaborate.
+                Sign in to create diagrams and open your private library. Only the owner can open a
+                diagram.
               </p>
             </section>
           )}
@@ -131,7 +131,6 @@ export function Home() {
               <DiagramLibrary />
             </>
           )}
-          <JoinDiagram />
         </div>
         <aside className="setup-panel" aria-labelledby="agent-title">
           <h2 id="agent-title">Bring your agent</h2>
@@ -143,7 +142,7 @@ export function Home() {
             </li>
             <li>
               <strong>Share your canvas</strong>
-              <p className="muted">Paste a diagram’s edit link and ask your agent to join.</p>
+              <p className="muted">Give your authorized agent the private diagram URL.</p>
             </li>
             <li>
               <strong>Design together</strong>
@@ -198,8 +197,8 @@ function NewDiagram() {
       return body;
     },
     onSuccess: (diagram) => {
-      remember({ id: diagram.id, key: diagram.key, name: diagram.name });
-      location.href = linkFor(diagram.id, diagram.key);
+      remember({ id: diagram.id, name: diagram.name });
+      location.href = linkFor(diagram.id);
     },
   });
 
@@ -373,7 +372,7 @@ function DiagramLibrary() {
         <div className="empty-library">
           <h3>Your first design starts above.</h3>
           <p className="muted">
-            Create a diagram, or ask your agent to create one. Your shared canvases will appear
+            Create a diagram, or ask your agent to create one. Your private canvases will appear
             here.
           </p>
           <button
@@ -397,7 +396,7 @@ function DiagramLibrary() {
       <ul className="list diagram-list">
         {visibleItems.map((d) => (
           <li key={d.id}>
-            <a href={linkFor(d.id, d.key)}>
+            <a href={linkFor(d.id)}>
               <span>{d.name}</span>
               <span className="muted">
                 Created{" "}
@@ -428,67 +427,6 @@ function DiagramLibrary() {
         >
           {diagrams.isFetchingNextPage ? "Loading…" : "Load more diagrams"}
         </button>
-      )}
-    </section>
-  );
-}
-
-function JoinDiagram() {
-  const [shareLink, setShareLink] = useState("");
-  const [joinError, setJoinError] = useState("");
-
-  return (
-    <section className="join-section" aria-labelledby="join-title">
-      <h2 id="join-title">Have a share link?</h2>
-      <p className="muted">
-        Open the same canvas as your interviewer. You can join without signing in.
-      </p>
-      <form
-        className="row"
-        onSubmit={(event) => {
-          event.preventDefault();
-
-          try {
-            const url = new URL(shareLink.trim(), location.origin);
-
-            if (
-              url.origin !== location.origin ||
-              !/^\/d\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ||
-              !url.searchParams.get("k")
-            ) {
-              throw new Error("invalid");
-            }
-
-            location.assign(url.href);
-          } catch {
-            setJoinError(
-              "Paste a full diagram share link from this System Design workspace, including its key.",
-            );
-          }
-        }}
-      >
-        <div className="field">
-          <label htmlFor="join-link">Diagram share link</label>
-          <input
-            id="join-link"
-            type="text"
-            placeholder="Paste the diagram’s edit link"
-            value={shareLink}
-            onChange={(event) => {
-              setShareLink(event.target.value);
-              setJoinError("");
-            }}
-            aria-invalid={Boolean(joinError)}
-            aria-describedby={joinError ? "join-error" : undefined}
-            required
-          />
-        </div>
-        <button type="submit">Open canvas</button>
-      </form>
-      {joinError && (
-        <p id="join-error" role="alert" className="notice error">
-          {joinError}
-        </p>
       )}
     </section>
   );
