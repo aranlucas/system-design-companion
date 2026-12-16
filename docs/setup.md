@@ -14,11 +14,10 @@ pnpm dev          # https://system-design-companion.localhost
 2. Add the MCP server once (use the deployed URL + `/mcp` in production):
    - Claude Code: `claude mcp add --transport http system-design https://system-design-companion.localhost/mcp`
    - Codex: `codex mcp add system-design --url https://system-design-companion.localhost/mcp`
-3. Tell the agent "join <share link>", then draw together.
+3. Tell the agent "join <diagram URL>", then draw together.
 
 If you previously registered this server as `canvas`, remove that entry in your MCP client
-and add it again as `system-design` using the command above. Existing diagram links still
-work.
+and add it again as `system-design` using the command above. Existing diagram bookmarks work only for the signed-in owner.
 
 ### Portless
 
@@ -61,7 +60,19 @@ Browser and MCP sign-in use [Auth](https://auth.aranlucas.workers.dev/) through 
 The issuer is `https://auth.aranlucas.workers.dev/api/auth`; discovery is available at
 `https://auth.aranlucas.workers.dev/api/auth/.well-known/openid-configuration`.
 Auth owns account sign-in; this app owns its HttpOnly session and MCP consent grants.
-Shared canvas links still allow collaborators to draw without signing in.
+Public diagram URLs stop working. Anyone who used one needs an operator-provisioned
+shared Auth account. In the shared auth repo, target the correct remote Auth D1
+with `D1_ACCOUNT_ID`, `D1_DATABASE_ID` and `D1_API_TOKEN`. Run
+`pnpm run create-user user@example.test "Name"` for each new user and deliver
+the generated password securely. Each board has one owner. Accounts alone do
+not confer access to someone else's board.
+
+No schema migration is needed. Keep existing key data inert. For any unowned
+legacy board, verify the owner independently before assigning its diagram ID
+in `diagram_owners` to the exact `user_id` produced by
+`encodeURIComponent("auth:" + sub)`. Never use an old URL as proof of ownership.
+Existing owners keep their boards. Recreate webhook subscriptions under the
+owner account to use the new subscription identifiers.
 
 Provision a confidential client through the service's
 `/api/auth/oauth2/register` endpoint (dynamic registration is enabled), with these settings:
@@ -109,7 +120,7 @@ Logout clears this app's session and interviewer connection. It does not sign ou
 central Auth account or other apps.
 
 MCP clients authorize interactively in a browser. Tokens do not replace a board's
-share link. See [access contracts](design.md#identity-and-board-access) for scope
+diagram URL. See [access contracts](design.md#identity-and-board-access) for scope
 and ownership rules.
 
 ## Checks
@@ -159,7 +170,7 @@ hosts, use an egress service that pins validated public addresses rather than wi
 the allowlist.
 
 Receivers discover `diagram.changed`, `diagram.renamed`, and
-`diagram.checkpointed`, then subscribe with the board share link. Agent edits are
+`diagram.checkpointed`, then subscribe with the diagram URL. Agent edits are
 withheld unless `include_agent` is requested. Events are best-effort with no replay;
 [delivery and authorization semantics](design.md#mcp-events) describe retries,
 signing-key rotation, and revocation.
@@ -194,6 +205,7 @@ ChatGPT sessions. The server refuses to enable ChatGPT login without this secret
 The SDK signs its HttpOnly session cookie and encrypts account tokens before our
 D1 adapter stores them. Sessions and rate counters are shared across Workers,
 expired records are removed on writes, and Disconnect deletes the session.
+The ChatGPT login, session and proxy endpoints require an active shared Auth browser session.
 ChatGPT connects the interviewer to the user's plan. It does not authenticate the
 homepage library or MCP clients; those use Auth. Homepage **Sign out** clears the
 app session and ChatGPT connection. Sidebar **Disconnect** clears only the

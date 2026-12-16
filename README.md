@@ -27,14 +27,15 @@ changes land.
 > point at the write path and ask “what breaks at 10× traffic?” The canvas and
 > the conversation move together.
 
-The browser link is the capability: anyone who has a diagram's share link can
-edit that board. Sign in through [Auth](https://auth.aranlucas.workers.dev/) to create diagrams and manage your private
-library and templates. Collaborators can draw using a shared link without signing
-in. Agents authorize access through OAuth using your signed-in account.
+Public share links no longer grant access. Sign in through [Auth](https://auth.aranlucas.workers.dev/)
+as the diagram owner. Old bookmarks take you through sign-in and discard the key.
+An MCP agent must use the same owner's account and have the required scopes.
+Anyone who previously used a link needs an account from the operator. See
+[setup](docs/setup.md) for provisioning and legacy ownership.
 
 ## A session
 
-1. Create a diagram, blank or from a template, and share its link with your interviewer.
+1. Create a diagram, blank or from a template, and copy its private URL.
 2. Tell your MCP agent “join” and paste the link. Approve its browser sign-in and consent
    request on first connection.
 3. Draw together. Select a component to give “this” a precise meaning, then ask the agent
@@ -59,10 +60,9 @@ MCP clients, and checks. [Architecture and contracts](docs/design.md) explains
 collaboration, persistence, security, and recovery. [Product priorities](ROADMAP.md)
 records the proposed practice-session releases and acceptance criteria.
 
-Treat share links as editing credentials. Owners can permanently delete a board,
+Owners can permanently delete a board,
 including its uploaded files and versions; independently saved template copies
-remain separate. Legacy boards stay reachable through their original links but
-need explicit ownership assignment to appear in private libraries.
+remain separate. Unowned legacy boards remain inaccessible until the operator verifies and assigns ownership.
 
 Agents can subscribe to board changes through signed webhooks. Delivery is
 best-effort with no replay; see [event setup](docs/setup.md#mcp-events) before

@@ -4,11 +4,11 @@ import { requiredTestValue } from "@test/helpers/required-test-value.ts";
 import { createdSchema, librarySchema } from "@test/helpers/response-schemas.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "@/worker/index.ts";
-import { createDiagram, listTemplates, saveAsTemplate, verifyKey } from "@/worker/store.ts";
+import { createDiagram, listTemplates, saveAsTemplate, ownedDiagram } from "@/worker/store.ts";
 import { readBounded, takeBudget } from "@/worker/request-limits.ts";
 import { makeEnv, testCtx, type TestEnv } from "@test/helpers/fakes.ts";
 
-type Created = { id: string; key: string };
+type Created = { id: string };
 
 type Library = { items: Created[] };
 
@@ -76,13 +76,13 @@ describe("public service access boundaries", () => {
 
     expect(aliceLibrary.items.map((item) => item.id)).toEqual([board.id]);
     expect(bobLibrary.items).toEqual([]);
-    // Explicit collaboration remains possible without sign-in.
-    expect((await request(env, `/api/d/${board.id}?k=${board.key}`)).status).toBe(200);
+
+    expect((await request(env, `/api/d/${board.id}?k=legacy`)).status).toBe(401);
     expect((await request(env, `/api/d/${board.id}?k=wrong`, bob)).status).toBe(403);
     expect(
-      (await request(env, `/api/d/${board.id}?k=${board.key}`, bob, { method: "DELETE" })).status,
+      (await request(env, `/api/d/${board.id}?k=legacy`, bob, { method: "DELETE" })).status,
     ).toBe(403);
-    expect(await verifyKey(env.env, board.id, board.key)).not.toBeNull();
+    expect(await ownedDiagram(env.env, board.id, "github%3A1")).not.toBeNull();
   });
 
   it("keeps unowned legacy boards out of every authenticated library", async () => {
@@ -96,7 +96,7 @@ describe("public service access boundaries", () => {
 
     expect(library.items).toEqual([]);
     expect(env.db.library.has(legacy.id)).toBe(false);
-    expect(await verifyKey(env.env, legacy.id, legacy.key)).not.toBeNull();
+    expect(await ownedDiagram(env.env, legacy.id, "github%3A1")).toBeNull();
   });
 
   it("permanently erases board content and permits an owner to retry cleanup", async () => {
@@ -108,7 +108,7 @@ describe("public service access boundaries", () => {
     await env.bucket.put("files/other-board/picture", "keep");
     const deleted = await request(env, `/api/diagrams/${board.id}`, token, { method: "DELETE" });
     expect(deleted.status).toBe(204);
-    expect(await verifyKey(env.env, board.id, board.key)).toBeNull();
+    expect(await ownedDiagram(env.env, board.id, "github%3A1")).toBeNull();
     expect(env.db.diagrams.has(board.id)).toBe(false);
     expect(env.db.snapshots.some((row) => row.diagram_id === board.id)).toBe(false);
     expect([...env.bucket.objects.keys()].some((key) => key.includes(`/${board.id}/`))).toBe(false);

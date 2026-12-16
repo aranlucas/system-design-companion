@@ -70,6 +70,23 @@ async function roomWithDelete() {
 }
 
 describe("DiagramRoom ops layer", () => {
+  it("excludes sockets opened before the owner gate from updates and broadcasts", async () => {
+    const { env } = makeEnv();
+    const ctx = makeRoomCtx();
+    const room = new DiagramRoom(ctx.ctx, env);
+    await room.init("private", "Private");
+    const legacy = makeWs();
+    legacy.serializeAttachment({ selection: [], focusedAt: 0 });
+    ctx.addWs(legacy);
+    await room.webSocketMessage(
+      legacy,
+      JSON.stringify({ type: "update", elements: [rect("old", 1, 1)] }),
+    );
+    expect(await room.getRaw()).toEqual([]);
+    await room.rename("New name");
+    expect(legacy.sent).toEqual([]);
+  });
+
   it("deactivation closes active tabs, rejects reconnects and ignores late edits", async () => {
     const { env } = makeEnv();
     const ctx = makeRoomCtx();
@@ -596,8 +613,8 @@ describe("presence and tab RPC", () => {
     const a = makeWs();
     const b = makeWs();
 
-    a.serializeAttachment({ sid: "a", selection: [], focusedAt: 0 });
-    b.serializeAttachment({ sid: "b", selection: [], focusedAt: 0 });
+    a.serializeAttachment({ ownerVerified: true, sid: "a", selection: [], focusedAt: 0 });
+    b.serializeAttachment({ ownerVerified: true, sid: "b", selection: [], focusedAt: 0 });
     addWs(a);
     addWs(b);
 
@@ -652,8 +669,8 @@ describe("presence and tab RPC", () => {
     const before = await room.getRaw();
     const passive = makeWs();
     const active = makeWs();
-    passive.serializeAttachment({ selection: [], focusedAt: 1 });
-    active.serializeAttachment({ selection: [], focusedAt: 2 });
+    passive.serializeAttachment({ ownerVerified: true, selection: [], focusedAt: 1 });
+    active.serializeAttachment({ ownerVerified: true, selection: [], focusedAt: 2 });
     addWs(passive);
     addWs(active);
     const result = room.focusView(["Database"], "point");

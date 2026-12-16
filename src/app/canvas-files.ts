@@ -24,7 +24,7 @@ const imageMimeSchema = z.enum([
 
 export function useCanvasFiles(
   id: string,
-  k: string,
+
   apiRef: RefObject<ExcalidrawImperativeAPI | null>,
   flash: (message: string) => void,
 ) {
@@ -34,8 +34,7 @@ export function useCanvasFiles(
   // As in excalidraw.com, the tab that has the bytes uploads them and then marks the element
   // "saved", which syncs like any edit and tells the other tabs the file is ready to fetch.
 
-  const fileUrl = (fileId: string) =>
-    `/api/d/${id}/files/${encodeURIComponent(fileId)}?k=${encodeURIComponent(k)}`;
+  const fileUrl = (fileId: string) => `/api/d/${id}/files/${encodeURIComponent(fileId)}`;
 
   const setImageStatus = (fileId: string, status: "saved" | "error") => {
     const a = apiRef.current;

@@ -21,7 +21,7 @@ import {
 interface InterviewerPanelProps {
   api: ExcalidrawImperativeAPI | null;
   id: string;
-  diagramKey: string;
+
   loaded: boolean;
   offline: boolean;
 }
@@ -60,11 +60,7 @@ function isSession(value: unknown): value is SessionResponse {
   return sessionSchema.safeParse(value).success;
 }
 
-function useInterviewChat({
-  api,
-  id,
-  diagramKey,
-}: Pick<InterviewerPanelProps, "api" | "id" | "diagramKey">) {
+function useInterviewChat({ api, id }: Pick<InterviewerPanelProps, "api" | "id">) {
   const queryClient = useQueryClient();
 
   const transport = useMemo(
@@ -112,10 +108,10 @@ function useInterviewChat({
         },
         getScene: async (signal) => {
           const context = await queryClient.fetchQuery({
-            queryKey: ["interview-context", id, diagramKey],
+            queryKey: ["interview-context", id],
             queryFn: ({ signal: querySignal }) =>
               getJson<SceneResponse>(
-                `/api/d/${id}/interview-context?k=${encodeURIComponent(diagramKey)}`,
+                `/api/d/${id}/interview-context`,
                 signal ? AbortSignal.any([signal, querySignal]) : querySignal,
                 isScene,
               ),
@@ -125,7 +121,7 @@ function useInterviewChat({
           return context.scene;
         },
       }),
-    [id, diagramKey, queryClient, api],
+    [id, queryClient, api],
   );
 
   return useChat<InterviewMessage>({ transport });

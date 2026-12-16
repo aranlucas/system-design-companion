@@ -37,7 +37,6 @@ const snapshotsSchema = z.array(
 
 interface CanvasProps {
   id: string;
-  k: string;
 }
 
 const renameResultSchema = z.object({ name: z.string() });
@@ -51,13 +50,13 @@ interface SharePanelProps {
 interface RenamePanelProps {
   name: string;
   id: string;
-  diagramKey: string;
+
   onRenamed: (name: string) => void;
 }
 
 interface VersionsPanelProps {
   id: string;
-  k: string;
+
   flash: (m: string) => void;
 }
 
@@ -142,7 +141,7 @@ function labelCanvasMenu(root: HTMLDivElement | null) {
 
 function useCanvasActions(
   id: string,
-  k: string,
+
   apiRef: RefObject<ExcalidrawImperativeAPI | null>,
   flash: (message: string) => void,
 ) {
@@ -188,7 +187,7 @@ function useCanvasActions(
       ),
     ];
 
-    const r = await fetch(`/api/d/${id}/tidy?k=${encodeURIComponent(k)}`, {
+    const r = await fetch(`/api/d/${id}/tidy`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ frames }),
@@ -213,7 +212,7 @@ function useCanvasActions(
     );
   };
 
-  const shareLink = linkFor(id, k);
+  const shareLink = linkFor(id);
 
   const copy = async (text: string, what: string) => {
     try {
@@ -227,7 +226,7 @@ function useCanvasActions(
   return { loadLibrary, open, openRename, tidy, shareLink, copy };
 }
 
-export function Canvas({ id, k }: CanvasProps) {
+export function Canvas({ id }: CanvasProps) {
   const [interviewerOpened, setInterviewerOpened] = useState(false);
   const { notice, flash } = useCanvasNotice();
 
@@ -244,11 +243,10 @@ export function Canvas({ id, k }: CanvasProps) {
     scheduleSend,
     sendPresence,
     onPointerUpdate,
-  } = useCanvasRoom(id, k, flash);
+  } = useCanvasRoom(id, flash);
 
   const { loadLibrary, open, openRename, tidy, shareLink, copy } = useCanvasActions(
     id,
-    k,
     apiRef,
     flash,
   );
@@ -340,7 +338,7 @@ export function Canvas({ id, k }: CanvasProps) {
               Tidy layout
             </MainMenu.Item>
             <MainMenu.Item onSelect={() => open("versions")}>Versions</MainMenu.Item>
-            <MainMenu.Item onSelect={() => open("share")}>Share &amp; connect agent</MainMenu.Item>
+            <MainMenu.Item onSelect={() => open("share")}>Connect agent</MainMenu.Item>
             <MainMenu.ItemLink href="/">All diagrams</MainMenu.ItemLink>
           </MainMenu.Group>
           <MainMenu.Separator />
@@ -373,7 +371,7 @@ export function Canvas({ id, k }: CanvasProps) {
               perform: () => open("versions"),
             },
             {
-              label: "Share & connect agent",
+              label: "Connect agent",
               category: "App",
               icon: shareIcon,
               keywords: ["link", "mcp", "invite"],
@@ -453,7 +451,7 @@ export function Canvas({ id, k }: CanvasProps) {
             <LazyInterviewerPanel
               api={api}
               id={id}
-              diagramKey={k}
+
               loaded={loaded}
               offline={isOffline}
             />
@@ -464,10 +462,10 @@ export function Canvas({ id, k }: CanvasProps) {
           <RenamePanel
             name={name}
             id={id}
-            diagramKey={k}
+
             onRenamed={(newName) => {
               setName(newName);
-              remember({ id, key: k, name: newName });
+              remember({ id, name: newName });
               api?.toggleSidebar({ name: "rename", force: false });
               flash("Diagram renamed");
             }}
@@ -484,12 +482,12 @@ export function Canvas({ id, k }: CanvasProps) {
             <Sidebar.TabTrigger tab="versions" title="Versions">
               {historyIcon}
             </Sidebar.TabTrigger>
-            <Sidebar.TabTrigger tab="share" title="Share & connect">
+            <Sidebar.TabTrigger tab="share" title="Connect">
               {shareIcon}
             </Sidebar.TabTrigger>
           </DefaultSidebar.TabTriggers>
           <Sidebar.Tab tab="versions">
-            <VersionsPanel id={id} k={k} flash={flash} />
+            <VersionsPanel id={id} flash={flash} />
           </Sidebar.Tab>
           <Sidebar.Tab tab="share">
             <SharePanel link={shareLink} copy={copy} onName={() => sendPresence(true)} />
@@ -505,8 +503,8 @@ function SharePanel({ link, copy, onName }: SharePanelProps) {
 
   return (
     <div className="sd-panel">
-      <h3>Share &amp; connect</h3>
-      <p className="muted">Edit link: anyone with it can edit (give it to your interviewer).</p>
+      <h3>Connect</h3>
+      <p className="muted">Only you and agents authorized with your account can open this URL.</p>
       <div className="row">
         <code className="cmd">{link}</code>
         <button type="button" onClick={() => void copy(link, "Link")}>
@@ -546,14 +544,14 @@ function SharePanel({ link, copy, onName }: SharePanelProps) {
   );
 }
 
-function RenamePanel({ name, id, diagramKey, onRenamed }: RenamePanelProps) {
+function RenamePanel({ name, id, onRenamed }: RenamePanelProps) {
   const queryClient = useQueryClient();
   const [editedName, setEditedName] = useState<string>();
   const draft = editedName ?? name;
 
   const rename = useMutation({
     mutationFn: async (newName: string) => {
-      const response = await fetch(`/api/d/${id}/rename?k=${encodeURIComponent(diagramKey)}`, {
+      const response = await fetch(`/api/d/${id}/rename`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: newName }),
@@ -570,7 +568,7 @@ function RenamePanel({ name, id, diagramKey, onRenamed }: RenamePanelProps) {
       return renameResultSchema.parse(body).name;
     },
     onSuccess: (savedName) => {
-      queryClient.setQueryData(["diagram", id, diagramKey], { id, name: savedName });
+      queryClient.setQueryData(["diagram", id], { id, name: savedName });
       onRenamed(savedName);
     },
   });
@@ -656,22 +654,22 @@ type VersionPayload = { name: string } | { snapshotId: string };
 
 type VersionChange = { path: string; body: VersionPayload };
 
-function VersionsPanel({ id, k, flash }: VersionsPanelProps) {
+function VersionsPanel({ id, flash }: VersionsPanelProps) {
   const queryClient = useQueryClient();
   const [label, setLabel] = useState("");
-  const q = `?k=${encodeURIComponent(k)}`;
-  const queryKey = ["snapshots", id, k];
+
+  const queryKey = ["snapshots", id];
 
   const snapshots = useQuery({
     queryKey,
-    queryFn: ({ signal }) => getJson<Snapshot[]>(`/api/d/${id}/snapshots${q}`, signal, isSnapshots),
+    queryFn: ({ signal }) => getJson<Snapshot[]>(`/api/d/${id}/snapshots`, signal, isSnapshots),
   });
 
   const snaps = snapshots.data;
 
   const mutation = useMutation({
     mutationFn: async ({ path, body }: VersionChange) => {
-      const response = await fetch(`/api/d/${id}${path}${q}`, {
+      const response = await fetch(`/api/d/${id}${path}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),

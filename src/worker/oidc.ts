@@ -12,22 +12,36 @@ export type LoginState = {
   returnTo: string;
 };
 
-function configuration(env: Env) {
+async function configuration(env: Env) {
   if (!env.AUTH_CLIENT_ID || !env.AUTH_CLIENT_SECRET) {
     throw new HTTPException(503, { message: "Auth sign-in is not configured." });
   }
 
-  return oidc.discovery(
+  const config = await oidc.discovery(
     new URL(AUTH_ISSUER),
     env.AUTH_CLIENT_ID,
     { id_token_signed_response_alg: "RS256" },
     oidc.ClientSecretBasic(env.AUTH_CLIENT_SECRET),
     { timeout: 10, execute: [oidc.enableNonRepudiationChecks] },
   );
+
+  if (config.serverMetadata().issuer !== AUTH_ISSUER) {
+    throw new HTTPException(502, { message: "Unexpected Auth issuer." });
+  }
+
+  return config;
 }
 
-/** Only the homepage and our MCP consent route can be resumed after sign-in. */
+/** Only diagram pages, the homepage and our MCP consent route can be resumed after sign-in. */
 function loginDestination(request: Request, returnTo: string): string {
+  if (/^\/d\/[A-Za-z0-9_-]+$/.test(returnTo)) {
+    return returnTo;
+  }
+
+  if (!returnTo.startsWith("/") || returnTo.startsWith("//") || returnTo.includes("\\")) {
+    return "/";
+  }
+
   const url = new URL(returnTo, request.url);
 
   return url.origin === new URL(request.url).origin && url.pathname === AUTHORIZE_ENDPOINT

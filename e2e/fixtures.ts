@@ -137,14 +137,14 @@ export const test = base.extend<WorkspaceFixtures>({
         route.fulfill({
           json:
             route.request.method === "POST"
-              ? { id: "practice", key: "edit-key", name: "Practice board" }
+              ? { id: "practice", name: "Practice board" }
               : { items: [], nextCursor: null },
         }),
       );
-      await browser.route("**/api/d/practice?*", (route) =>
+      await browser.route("**/api/d/practice", (route) =>
         route.fulfill({ json: { id: "practice", name: "Practice board" } }),
       );
-      await browser.route("**/api/d/practice/interview-context?*", (route) =>
+      await browser.route("**/api/d/practice/interview-context", (route) =>
         route.fulfill({
           json: {
             scene: JSON.stringify(
@@ -154,7 +154,7 @@ export const test = base.extend<WorkspaceFixtures>({
         }),
       );
       // e2e exposes Playwright through surfaceOf for facilities outside its facade.
-      await live.context().routeWebSocket("**/ws/practice?*", (socket) => {
+      await live.context().routeWebSocket("**/ws/practice", (socket) => {
         workspace.connections++;
         workspace.disconnect = () => socket.close({ code: 1012, reason: "Controlled reconnect" });
         socket.send(

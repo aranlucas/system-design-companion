@@ -32,8 +32,8 @@ function cookies(response: Response) {
     .join("; ");
 }
 
-async function start() {
-  const response = await request("/api/auth/login");
+async function start(route = "/api/auth/login") {
+  const response = await request(route);
   expect(response.status).toBe(302);
   const destination = new URL(requiredTestValue(response.headers.get("Location")));
   server.authorize(destination);
@@ -53,6 +53,24 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("shared Auth sign-in", () => {
+  it.each(["https://auth.aranlucas.workers.dev:443/api/auth", `${AUTH_ISSUER}/`])(
+    "rejects discovery with non-exact issuer %s",
+    async (issuer) => {
+      const other = await authServer(issuer);
+      vi.stubGlobal("fetch", other.upstream);
+      const response = await request("/api/auth/login");
+      expect(response.status).toBeGreaterThanOrEqual(400);
+      expect(response.headers.has("Location")).toBe(false);
+      expect(response.headers.has("Set-Cookie")).toBe(false);
+    },
+  );
+
+  it("resumes a diagram without the legacy key or an external redirect", async () => {
+    const login = await start("/d/abcdefgh?k=old&return=//evil.example");
+    const response = await request(login.path, login.cookie);
+    expect(response.headers.get("Location")).toBe("/d/abcdefgh");
+  });
+
   it("uses OIDC PKCE, verifies a signed identity, creates a private session and logs out", async () => {
     const login = await start();
     expect(login.destination.origin).toBe("https://auth.aranlucas.workers.dev");

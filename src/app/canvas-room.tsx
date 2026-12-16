@@ -35,9 +35,7 @@ declare global {
 type CollaboratorUpdate = { -readonly [K in keyof Collaborator]?: Collaborator[K] };
 
 function unavailableCanvasMessage() {
-  return (
-    <CanvasRecovery message="This diagram is no longer available. Ask the owner for a new share link, or return to your diagrams." />
-  );
+  return <CanvasRecovery message="This diagram is no longer available. Return to your diagrams." />;
 }
 
 interface DiagramMetadata {
@@ -76,17 +74,12 @@ function isDiagramMetadata(value: unknown): value is DiagramMetadata {
   return metadataSchema.safeParse(value).success;
 }
 
-function useCanvasEditor(id: string, k: string, loaded: boolean, flash: (message: string) => void) {
+function useCanvasEditor(id: string, loaded: boolean, flash: (message: string) => void) {
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
 
   const access = useQuery({
-    queryKey: ["diagram", id, k],
-    queryFn: ({ signal }) =>
-      getJson<DiagramMetadata>(
-        `/api/d/${id}?k=${encodeURIComponent(k)}`,
-        signal,
-        isDiagramMetadata,
-      ),
+    queryKey: ["diagram", id],
+    queryFn: ({ signal }) => getJson<DiagramMetadata>(`/api/d/${id}`, signal, isDiagramMetadata),
     retry: 1,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
@@ -106,7 +99,7 @@ function useCanvasEditor(id: string, k: string, loaded: boolean, flash: (message
         isLoading: !loaded && !access.error,
         errorMessage: access.error ? (
           <CanvasRecovery
-            message="Could not open this canvas. Check your connection or ask the owner for a fresh share link."
+            message="Could not open this canvas. Check your connection and sign in as the owner."
             retry={retry}
           />
         ) : null,
@@ -117,18 +110,18 @@ function useCanvasEditor(id: string, k: string, loaded: boolean, flash: (message
   return { api, setApi, hasAccess: access.isSuccess };
 }
 
-export function useCanvasRoom(id: string, k: string, flash: (message: string) => void) {
+export function useCanvasRoom(id: string, flash: (message: string) => void) {
   const [name, setName] = useState("…");
   const [peers, setPeers] = useState(1);
   const [loaded, setLoaded] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
-  const { api, setApi, hasAccess } = useCanvasEditor(id, k, loaded, flash);
+  const { api, setApi, hasAccess } = useCanvasEditor(id, loaded, flash);
   const synced = useRef(new Map<string, ElementSignature>()); // element id → last signature exchanged with the room
   const pendingSend = useRef<number | null>(null);
   const lastPresence = useRef("");
   const lastPointer = useRef(0);
   const offline = useRef(false);
-  const wsUrl = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws/${id}?k=${encodeURIComponent(k)}`;
+  const wsUrl = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws/${id}`;
   const collaborators = useRef(new Map<SocketId, Collaborator>());
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const ws = useRef<ReturnType<typeof useWebSocket> | null>(null);
@@ -199,7 +192,7 @@ export function useCanvasRoom(id: string, k: string, flash: (message: string) =>
   );
 
   const { heart, showFocus, handleRpc } = useCanvasRpc(apiRef, send, setCollaborator);
-  const { uploadFiles, fetchFiles } = useCanvasFiles(id, k, apiRef, flash);
+  const { uploadFiles, fetchFiles } = useCanvasFiles(id, apiRef, flash);
   // ---------- connection ----------
 
   // partysocket reconnects with backoff; messages sent while offline are dropped (not
@@ -246,7 +239,7 @@ export function useCanvasRoom(id: string, k: string, flash: (message: string) =>
 
       if (msg.type === "init") {
         setName(msg.name);
-        remember({ id, key: k, name: msg.name });
+        remember({ id, name: msg.name });
         const remote = restoreWireElements(msg.elements);
         const local = api.getSceneElementsIncludingDeleted();
 
@@ -280,7 +273,7 @@ export function useCanvasRoom(id: string, k: string, flash: (message: string) =>
         scheduleSend();
       } else if (msg.type === "rename") {
         setName(msg.name);
-        remember({ id, key: k, name: msg.name });
+        remember({ id, name: msg.name });
       } else if (msg.type === "update") {
         // Like init: agent-built elements may lack fields Excalidraw fills in on restore.
         const merged = reconcileElements(

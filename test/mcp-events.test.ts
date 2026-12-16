@@ -19,7 +19,7 @@ import type { El } from "@/shared/protocol.ts";
 import { deliverDiagramEvent, resetVerificationCache } from "@/worker/events.ts";
 import { handleMcp } from "@/worker/mcp.ts";
 import { DiagramRoom } from "@/worker/room.ts";
-import { createDiagram, listDiagrams, shareLink } from "@/worker/store.ts";
+import { createDiagram, listDiagrams, diagramUrl } from "@/worker/store.ts";
 import {
   makeEnv,
   makeRoom,
@@ -240,9 +240,9 @@ const rpcEvents = (...args: Parameters<typeof rpc>): Promise<RpcReply<EventsList
   rpcParsed(eventsListSchema, ...args);
 
 async function newDiagram(name = "Board") {
-  const d = await createDiagram(env.env, name);
+  const d = await createDiagram(env.env, name, undefined, testPrincipal().userId);
 
-  return { ...d, link: shareLink("https://design.example", d.id, d.key) };
+  return { ...d, link: diagramUrl("https://design.example", d.id) };
 }
 
 describe("public MCP tool metadata", () => {
@@ -322,8 +322,8 @@ describe("events/subscribe", () => {
 
     const row = env.db.event_subscriptions.get(requiredTestValue(result).id);
     expect(row).toMatchObject({ user_id: "github%3A1", event_name: "diagram.changed" });
-    // The share link is the credential, so the key must not be stored.
-    expect(JSON.stringify(row)).not.toContain(d.key);
+
+    expect(JSON.stringify(row)).not.toContain("?k=");
   });
 
   it("signs the verification challenge like any other delivery", async () => {
@@ -402,7 +402,8 @@ describe("events/subscribe", () => {
 
     const { error } = await rpc(
       "events/subscribe",
-      subscribeParams(shareLink("https://design.example", d.id, "wrong-key")),
+      subscribeParams(d.link),
+      testPrincipal({ userId: "other" }),
     );
 
     expect(requiredTestValue(error).code).toBe(-32012);
@@ -440,7 +441,7 @@ describe("events/unsubscribe", () => {
 
 /** A diagram, a subscription to it, and a room wired to a drainable context. */
 interface Watched {
-  d: { id: string; key: string; name: string; link: string };
+  d: { id: string; name: string; link: string };
   room: DiagramRoom;
   ctx: ReturnType<typeof makeRoomCtx>;
 }
@@ -460,11 +461,11 @@ async function watched(name = "diagram.changed", args: Record<string, JsonInput>
 }
 
 describe("delivery", () => {
-  it("reliability regression: library capability delivers until it is revoked", async () => {
+  it("reliability regression: library capability cannot outlive ownership", async () => {
     const d = await createDiagram(env.env, "Library board", undefined, testPrincipal().userId);
     const page = await listDiagrams(env.env, 50, undefined, testPrincipal().userId);
-    const key = requiredTestValue(page.items.find((item) => item.id === d.id)).key;
-    const link = shareLink("https://design.example", d.id, key);
+    expect(page.items[0]).not.toHaveProperty("key");
+    const link = diagramUrl("https://design.example", d.id);
     const { result } = await rpcGrant("events/subscribe", subscribeParams(link));
     expect(result?.id).toBeDefined();
     await deliverDiagramEvent(env.env, d.id, "diagram.changed", {
@@ -473,7 +474,7 @@ describe("delivery", () => {
       changed_count: 1,
     });
     expect(receiver.events()).toHaveLength(1);
-    await env.env.DB.prepare("DELETE FROM diagram_library WHERE diagram_id = ?").bind(d.id).run();
+    env.db.owners.delete(d.id);
     await deliverDiagramEvent(env.env, d.id, "diagram.changed", {
       diagram_id: d.id,
       origin: "human",
@@ -542,7 +543,7 @@ describe("delivery", () => {
     const { body } = receiver.events()[0];
     expect(body.data).toMatchObject({ diagram_id: d.id, name: "Renamed" });
     // The link is the credential, and the agent already supplied it to subscribe.
-    expect(JSON.stringify(body)).not.toContain(d.key);
+    expect(JSON.stringify(body)).not.toContain("?k=");
   });
 
   it("does not retry a 410 Gone", async () => {
@@ -792,9 +793,9 @@ describe("webhook delivery lifecycle", () => {
     expect(env.db.event_subscriptions.size).toBe(0);
   });
 
-  it("stops delivery after the capability key changes or the diagram is deleted", async () => {
+  it("stops delivery after the owner changes or the diagram is deleted", async () => {
     const { d, room, ctx } = await watched("diagram.renamed");
-    requiredTestValue(env.db.diagrams.get(d.id)).key_hash = "rotated";
+    env.db.owners.set(d.id, "other");
     await room.rename("Revoked");
     await ctx.drain();
     expect(receiver.events()).toHaveLength(0);

@@ -5,7 +5,7 @@ import { AUTH_ISSUER } from "@/worker/oidc.ts";
 export type AuthFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 /** A real signing key lets the OIDC client verify signatures rather than bypassing validation. */
-export async function authServer() {
+export async function authServer(issuer = AUTH_ISSUER) {
   const keys = await generateKeyPair("RS256");
 
   const publicKey = {
@@ -21,12 +21,12 @@ export async function authServer() {
   let invalidSignature = false;
   const wrongKeys = await generateKeyPair("RS256");
 
-  const upstream = vi.fn<AuthFetch>(async (input) => {
+  const upstream = vi.fn<AuthFetch>(async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
 
     if (url === `${AUTH_ISSUER}/.well-known/openid-configuration`) {
       return Response.json({
-        issuer: AUTH_ISSUER,
+        issuer,
         authorization_endpoint: `${AUTH_ISSUER}/oauth2/authorize`,
         token_endpoint: `${AUTH_ISSUER}/oauth2/token`,
         jwks_uri: `${AUTH_ISSUER}/jwks`,
@@ -42,9 +42,18 @@ export async function authServer() {
     }
 
     if (url === `${AUTH_ISSUER}/oauth2/token`) {
+      const auth = new Headers(init?.headers).get("Authorization");
+
+      if (
+        auth !== `Basic ${btoa("test%2Dclient:test%2Dsecret")}` ||
+        (init?.body instanceof URLSearchParams && init.body.has("client_secret"))
+      ) {
+        return Response.json({ error: "invalid_client" }, { status: 401 });
+      }
+
       const idToken = await new SignJWT({ nonce, ...claims })
         .setProtectedHeader({ alg: "RS256", kid: "test-auth-key" })
-        .setIssuer(claims.iss ?? AUTH_ISSUER)
+        .setIssuer(claims.iss ?? issuer)
         .setAudience(String(claims.aud ?? "test-client"))
         .setSubject(subject)
         .setIssuedAt()
