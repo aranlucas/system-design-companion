@@ -10,6 +10,14 @@ updates:
     patterns:
       - "*"
     multi-ecosystem-group: weekly-dependencies
+    ignore:
+      # Tracks Excalidraw main-branch builds (0.18.0-<commit>), bumped by hand.
+      # Semver ranks the older 0.18.x stable backports above them, and Dependabot
+      # orders the commit suffixes by their leading digits rather than by date,
+      # so ignoring only 0.18.x would propose an older build instead. Everything
+      # below 0.19.0 is ignored; the next release line still gets proposed.
+      - dependency-name: "@excalidraw/excalidraw"
+        versions: ["< 0.19.0"]
 multi-ecosystem-groups:
   weekly-dependencies:
     schedule:

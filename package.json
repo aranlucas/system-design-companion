@@ -28,7 +28,7 @@
     "@ai-sdk/react": "^4.0.201",
     "@cloudflare/workers-oauth-provider": "^1.4.2",
     "@dagrejs/dagre": "^3.1.5",
-    "@excalidraw/excalidraw": "0.18.1",
+    "@excalidraw/excalidraw": "0.18.0-17d8904",
     "@excalidraw/mermaid-to-excalidraw": "^3.6.0",
     "@hono/zod-validator": "^0.9.1",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
