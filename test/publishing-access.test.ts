@@ -221,7 +221,10 @@ describe("bounded requests", () => {
       await takeBudget(env.env, "alice", 1);
       await expect(takeBudget(env.env, "alice", 1)).rejects.toThrow("Too many requests");
       await takeBudget(env.env, "bob", 1);
+      await expect(takeBudget(env.env, "alice", 1)).rejects.toThrow("Too many requests");
       now.mockReturnValue(180_000);
+      await takeBudget(env.env, "carol", 1);
+      expect(env.db.budgets.has("bob")).toBe(false);
       await takeBudget(env.env, "alice", 1);
     } finally {
       now.mockRestore();
