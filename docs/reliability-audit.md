@@ -99,8 +99,8 @@ They exercise the frontend with controlled service boundaries, not live OAuth or
 production Worker storage. Vitest covers those protocol/storage boundaries.
 Keep both layers and upload `.e2e/` evidence; no paid model or production secrets.
 Runner/engine versions are exact-pinned at their existing lockfile versions.
-CI runs the new regressions against baseline source (expected failure) and
-fixed source (full suite), plus existing typecheck/lint/build/e2e gates.
+CI now runs the regressions only against the current checkout. The original
+baseline replay results are recorded below.
 
 Independent review: all five findings and fixes challenged by a separate native
 reviewer. Baseline failure count, required event payload, committed drawing capture
