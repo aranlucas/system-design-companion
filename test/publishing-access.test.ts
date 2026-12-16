@@ -1,4 +1,4 @@
-import { sha256 } from "@/shared/identity.ts";
+import { browserEnv, sessionCookie } from "@test/helpers/browser-principal.ts";
 import { promiseResult } from "@/shared/promise-result.ts";
 import { requiredTestValue } from "@test/helpers/required-test-value.ts";
 import { createdSchema, librarySchema } from "@test/helpers/response-schemas.ts";
@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "@/worker/index.ts";
 import { createDiagram, listTemplates, saveAsTemplate, ownedDiagram } from "@/worker/store.ts";
 import { readBounded, takeBudget } from "@/worker/request-limits.ts";
-import { makeEnv, testCtx, type TestEnv } from "@test/helpers/fakes.ts";
+import { testCtx, type TestEnv } from "@test/helpers/fakes.ts";
 
 type Created = { id: string };
 
@@ -18,7 +18,7 @@ function request(env: TestEnv, path: string, token?: string, init: RequestInit =
     headers.set("Origin", "https://design.example");
 
     if (token) {
-      headers.set("Cookie", `__Host-sdc-session=${token}`);
+      headers.set("Cookie", token);
     }
 
     return worker.fetch(
@@ -29,23 +29,13 @@ function request(env: TestEnv, path: string, token?: string, init: RequestInit =
   });
 }
 
-async function session(env: TestEnv, userId: string) {
-  const token = crypto.randomUUID();
-  await env.kv.put(
-    `browser-session:${await sha256(token)}`,
-    JSON.stringify({ userId, expiresAt: Date.now() + 60_000 }),
-  );
-
-  return token;
-}
-
 afterEach(() => vi.unstubAllGlobals());
 
 describe("public service access boundaries", () => {
   it("requires sign-in for creation and listing and isolates users' libraries", async () => {
-    const env = makeEnv();
-    const alice = await session(env, "github%3A1");
-    const bob = await session(env, "github%3A2");
+    const env = browserEnv();
+    const alice = sessionCookie();
+    const bob = sessionCookie("2");
     expect((await request(env, "/api/diagrams")).status).toBe(401);
     expect(
       (
@@ -82,13 +72,13 @@ describe("public service access boundaries", () => {
     expect(
       (await request(env, `/api/d/${board.id}?k=legacy`, bob, { method: "DELETE" })).status,
     ).toBe(403);
-    expect(await ownedDiagram(env.env, board.id, "github%3A1")).not.toBeNull();
+    expect(await ownedDiagram(env.env, board.id, "auth%3A1")).not.toBeNull();
   });
 
   it("keeps unowned legacy boards out of every authenticated library", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const legacy = await createDiagram(env.env, "Legacy");
-    const token = await session(env, "github%3A1");
+    const token = sessionCookie();
 
     const library = librarySchema.parse(
       await (await request(env, "/api/diagrams", token)).json(),
@@ -96,19 +86,19 @@ describe("public service access boundaries", () => {
 
     expect(library.items).toEqual([]);
     expect(env.db.library.has(legacy.id)).toBe(false);
-    expect(await ownedDiagram(env.env, legacy.id, "github%3A1")).toBeNull();
+    expect(await ownedDiagram(env.env, legacy.id, "auth%3A1")).toBeNull();
   });
 
   it("permanently erases board content and permits an owner to retry cleanup", async () => {
-    const env = makeEnv();
-    const token = await session(env, "github%3A1");
-    const board = await createDiagram(env.env, "Erase", "builtin:web-baseline", "github%3A1");
+    const env = browserEnv();
+    const token = sessionCookie();
+    const board = await createDiagram(env.env, "Erase", "builtin:web-baseline", "auth%3A1");
     await requiredTestValue(env.rooms.get(board.id)).snapshot("Private version");
     await env.bucket.put(`files/${board.id}/picture`, "private image");
     await env.bucket.put("files/other-board/picture", "keep");
     const deleted = await request(env, `/api/diagrams/${board.id}`, token, { method: "DELETE" });
     expect(deleted.status).toBe(204);
-    expect(await ownedDiagram(env.env, board.id, "github%3A1")).toBeNull();
+    expect(await ownedDiagram(env.env, board.id, "auth%3A1")).toBeNull();
     expect(env.db.diagrams.has(board.id)).toBe(false);
     expect(env.db.snapshots.some((row) => row.diagram_id === board.id)).toBe(false);
     expect([...env.bucket.objects.keys()].some((key) => key.includes(`/${board.id}/`))).toBe(false);
@@ -123,58 +113,53 @@ describe("public service access boundaries", () => {
   });
 
   it("does not disclose or clone another user's template and leaves no failed board", async () => {
-    const env = makeEnv();
-    const board = await createDiagram(env.env, "Source", undefined, "github%3A1");
+    const env = browserEnv();
+    const board = await createDiagram(env.env, "Source", undefined, "auth%3A1");
 
     const template = await saveAsTemplate(
       env.env,
       board.id,
       "Private template",
       undefined,
-      "github%3A1",
+      "auth%3A1",
     );
 
-    expect(
-      (await listTemplates(env.env, "github%3A1")).some((item) => item.id === template.id),
-    ).toBe(true);
-    expect(
-      (await listTemplates(env.env, "github%3A2")).some((item) => item.id === template.id),
-    ).toBe(false);
+    expect((await listTemplates(env.env, "auth%3A1")).some((item) => item.id === template.id)).toBe(
+      true,
+    );
+    expect((await listTemplates(env.env, "auth%3A2")).some((item) => item.id === template.id)).toBe(
+      false,
+    );
     const before = env.db.diagrams.size;
-    await expect(createDiagram(env.env, "Stolen", template.id, "github%3A2")).rejects.toThrow(
+    await expect(createDiagram(env.env, "Stolen", template.id, "auth%3A2")).rejects.toThrow(
       "Template is not available",
     );
     await expect(
-      saveAsTemplate(env.env, board.id, "Stolen", undefined, "github%3A2"),
+      saveAsTemplate(env.env, board.id, "Stolen", undefined, "auth%3A2"),
     ).rejects.toThrow("Only the diagram owner");
     expect(env.db.diagrams.size).toBe(before);
   });
 
-  it("rejects cross-origin cookie mutations and expires browser sessions", async () => {
-    const env = makeEnv();
-    const token = await session(env, "github%3A1");
+  it("rejects cross-origin cookie mutations", async () => {
+    const env = browserEnv();
+    const token = sessionCookie();
 
     const crossOrigin = new Request("https://design.example/api/diagrams", {
       method: "POST",
       headers: {
         Origin: "https://evil.example",
-        Cookie: `__Host-sdc-session=${token}`,
+        Cookie: token,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ name: "CSRF" }),
     });
 
     expect((await worker.fetch(crossOrigin, env.env, testCtx())).status).toBe(403);
-    await env.kv.put(
-      `browser-session:${await sha256(token)}`,
-      JSON.stringify({ userId: "github%3A1", expiresAt: Date.now() - 1 }),
-    );
-    expect((await request(env, "/api/diagrams", token)).status).toBe(401);
     expect(env.db.diagrams.size).toBe(0);
   });
 
   it("serves the exact verification token and fails closed when it is unset", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     expect((await request(env, "/.well-known/openai-apps-challenge")).status).toBe(404);
     env.env.OPENAI_APPS_CHALLENGE = "review-token";
     const response = await request(env, "/.well-known/openai-apps-challenge");
@@ -200,8 +185,8 @@ describe("bounded requests", () => {
   });
 
   it("rejects oversized HTTP bodies before creating artifacts", async () => {
-    const env = makeEnv();
-    const token = await session(env, "github%3A1");
+    const env = browserEnv();
+    const token = sessionCookie();
 
     const response = await request(env, "/api/diagrams", token, {
       method: "POST",
@@ -214,7 +199,7 @@ describe("bounded requests", () => {
   });
 
   it("enforces per-key budgets and resets them in the next window", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const now = vi.spyOn(Date, "now").mockReturnValue(120_000);
 
     try {

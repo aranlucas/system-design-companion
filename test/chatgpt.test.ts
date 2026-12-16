@@ -1,9 +1,10 @@
+import { browserEnv, sessionCookie } from "@test/helpers/browser-principal.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import worker from "@/worker/index.ts";
 import { createDiagram } from "@/worker/store.ts";
 import { chatgptAuth } from "@/worker/chatgpt.ts";
-import { makeEnv, testCtx, type TestEnv } from "@test/helpers/fakes.ts";
+import { testCtx, type TestEnv } from "@test/helpers/fakes.ts";
 import { SQLiteD1 } from "@test/helpers/sqlite-d1.ts";
 import { d1Adapter } from "@test/helpers/d1-adapter.ts";
 import { requiredTestValue } from "@test/helpers/required-test-value.ts";
@@ -24,7 +25,7 @@ let workspace = "test-account";
 
 let upstream: ReturnType<typeof vi.fn<typeof fetch>>;
 
-const shared = "__Host-sdc-session=11111111-1111-1111-1111-111111111111";
+const shared = sessionCookie();
 
 function request(
   path: string,
@@ -62,11 +63,8 @@ function token() {
 beforeEach(() => {
   subject = "candidate-subject";
   workspace = "test-account";
-  env = makeEnv();
-
   database = new SQLiteD1();
-
-  env.env.DB = d1Adapter(database);
+  env = browserEnv(database);
 
   env.env.LWC_SECRET = "test-only-stable-session-encryption-secret";
 
@@ -212,6 +210,7 @@ describe("ChatGPT plan sessions", () => {
 
   it("keeps ChatGPT inference credentials separate from workspace sign-in", async () => {
     const cookie = await connect();
+    delete env.env.AUTH_CLIENT_ID;
     const state = await request("/api/auth/session", cookie);
     expect(await state.json()).toEqual({ signedIn: false, authEnabled: false });
     expect((await request("/api/diagrams", cookie)).status).toBe(401);
@@ -221,6 +220,7 @@ describe("ChatGPT plan sessions", () => {
     expect(logout.headers.getSetCookie().some((value) => value.startsWith("lwc_session="))).toBe(
       true,
     );
+    env.env.AUTH_CLIENT_ID = "test-client";
     expect(await (await signedIn("/api/chatgpt/session", cookie)).json()).toMatchObject({
       status: "unauthenticated",
     });
@@ -269,12 +269,9 @@ describe("ChatGPT plan sessions", () => {
   });
 
   it("requires the board owner before returning interviewer context", async () => {
-    const board = await createDiagram(env.env, "Practice", undefined, "github%3A1");
+    const board = await createDiagram(env.env, "Practice", undefined, "auth%3A1");
 
-    const response = await request(
-      `/api/d/${board.id}/interview-context`,
-      "__Host-sdc-session=11111111-1111-1111-1111-111111111111",
-    );
+    const response = await request(`/api/d/${board.id}/interview-context`, sessionCookie());
 
     expect(response.status).toBe(200);
     expect(z.object({ scene: z.string() }).parse(await response.json()).scene).toContain(

@@ -18,7 +18,7 @@ no structural cleanup. Tests and builds run only in CI.
 - OAuth/MCP: provider-validated principals, read/write tool scopes, bounded patches,
   tab RPC with timeouts, event subscriptions bound to consent/capability/expiry.
 - Persistence: D1 metadata/owners/deletion markers; per-room SQLite transactional
-  elements/tombstones; R2 image/template/snapshot objects; KV browser sessions and
+  elements/tombstones; R2 image/template/snapshot objects; D1 browser sessions and
   rate budgets. Cross-store creation uses publication-last and compensation;
   deletion revokes first and retains owner identity for cleanup retries.
 - Events: explicit callback host allowlist, public DNS preflight, no redirects,

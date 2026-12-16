@@ -19,8 +19,14 @@ import {
   TOKEN_ENDPOINT,
   REGISTRATION_ENDPOINT,
 } from "./oauth-paths.ts";
+import { allowedSubjects } from "./upstream-auth.ts";
 import { browserUser, browserLogin, browserAuthConfigured } from "./browser-auth.ts";
 import { toMcpPrincipal, oauthContextSchema, type McpPrincipal } from "./principal.ts";
+
+// Removing a subject must also stop previously issued grants and deliveries.
+function allowedOwner(env: Env, userId: string) {
+  return [...allowedSubjects(env)].some((sub) => encodeURIComponent(`auth:${sub}`) === userId);
+}
 
 /** Everything the authorization server can grant. */
 const SCOPES_SUPPORTED = ["mcp:read", "mcp:write"];
@@ -109,7 +115,13 @@ function createMcpApiHandler(handleMcp: HandleMcp): McpApiHandler {
 
       // The provider puts `auth` on the context at runtime; its own
       // ExportedHandler type does not declare it.
-      return handleMcp(request, env, toMcpPrincipal(context));
+      const principal = toMcpPrincipal(context);
+
+      if (!allowedOwner(env, principal.userId)) {
+        return new Response("Access denied.", { status: 403 });
+      }
+
+      return handleMcp(request, env, principal);
     },
   };
 }
@@ -255,7 +267,7 @@ function notConfigured(origin: string): Response {
   return renderMessage(
     503,
     `Sign-in is not configured on this deployment. The MCP endpoint is ${origin}${MCP_ROUTE}, ` +
-      `and an administrator needs to set AUTH_CLIENT_ID and AUTH_CLIENT_SECRET.`,
+      `and an administrator needs to set AUTH_CLIENT_ID, AUTH_CLIENT_SECRET, BETTER_AUTH_SECRET and AUTH_ALLOWED_SUBS.`,
   );
 }
 
@@ -345,6 +357,10 @@ export async function eventAuthorizationActive(
   authorizationId: string,
   resource: string,
 ): Promise<boolean> {
+  if (!allowedOwner(env, userId)) {
+    return false;
+  }
+
   const oauth = getOAuthApi(providerOptions(new URL(resource).origin, helperHandler), env);
   let cursor: string | undefined;
 
