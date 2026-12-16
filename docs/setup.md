@@ -24,8 +24,7 @@ and add it again as `system-design` using the command above. Existing diagram bo
 `pnpm dev` runs Vite through [Portless](https://github.com/vercel-labs/portless) (a dev
 dependency); its first run may ask for `sudo` to bind port 443 and trust a local
 certificate. Linked Git worktrees get a branch prefix, such as
-`https://fix-ui.system-design-companion.localhost`; register that origin's `/api/auth/callback` in the
-development OAuth app. Node MCP clients started outside Portless may need
+`https://fix-ui.system-design-companion.localhost`; use an HTTPS tunnel on a non-loopback host for sign-in. Node MCP clients started outside Portless may need
 `NODE_EXTRA_CA_CERTS=~/.portless/ca.pem`.
 
 ## Deploy (Cloudflare)
@@ -67,55 +66,46 @@ with `D1_ACCOUNT_ID`, `D1_DATABASE_ID` and `D1_API_TOKEN`. Run
 the generated password securely. Each board has one owner. Accounts alone do
 not confer access to someone else's board.
 
-No schema migration is needed. Keep existing key data inert. For any unowned
+Keep existing key data inert. For any unowned
 legacy board, verify the owner independently before assigning its diagram ID
 in `diagram_owners` to the exact `user_id` produced by
 `encodeURIComponent("auth:" + sub)`. Never use an old URL as proof of ownership.
 Existing owners keep their boards. Recreate webhook subscriptions under the
 owner account to use the new subscription identifiers.
 
-Provision a confidential client through the service's
-`/api/auth/oauth2/register` endpoint (dynamic registration is enabled), with these settings:
+Apply [the Better Auth migration](../migrations/0001_better_auth.sql) once to each
+app D1 database before enabling the new Worker. Use the local emulator for development,
+`system-design-companion-preview` for previews and `system-design-companion` for production.
+The migration adds only Better Auth tables and indexes. Existing browser sessions
+are signed out once. D1 stores new sessions and login state. Keep `OAUTH_KV` for MCP
+tokens, grants and consent. Existing Auth owner IDs need no mapping.
 
-```json
-{
-  "client_name": "System Design Companion",
-  "redirect_uris": ["https://<your-worker>.workers.dev/api/auth/callback"],
-  "scope": "openid",
-  "grant_types": ["authorization_code"],
-  "response_types": ["code"],
-  "token_endpoint_auth_method": "client_secret_basic",
-  "require_pkce": true
-}
-```
+On [Auth's operator page](https://auth.aranlucas.workers.dev/account/operator),
+use **Create client** for a confidential web client named **System Design Companion**
+per environment. Use authorization code, HTTP Basic (`client_secret_basic`), PKCE S256
+and scopes `openid profile email`. Leave post-logout URLs empty. Register only the
+exact HTTPS callback on a non-loopback host.
 
-For production, register
-`https://system-design-companion.aranlucas.workers.dev/api/auth/callback` and install
-the credentials as Worker secrets. Registration responses contain a private
-`client_secret`; keep them out of logs and Git. The authenticated
-`/api/auth/oauth2/create-client` API is also available for operator-managed clients.
+- Production uses `https://system-design-companion.aranlucas.workers.dev/api/auth/callback/sidequest`.
+- For each preview or development tunnel append `/api/auth/callback/sidequest` to
+  its exact HTTPS origin. Open that origin in the browser. Do not register a wildcard,
+  localhost or an HTTP origin.
 
-Register each deployment's exact callback, including previews and local development.
-For Portless, use `https://system-design-companion.localhost/api/auth/callback`
-(or the branch origin printed by `pnpm dev`). Save the returned credentials in a private
-JSON file with keys `AUTH_CLIENT_ID` and `AUTH_CLIENT_SECRET` (plus optional
-`LWC_SECRET`, `MCP_EVENT_CALLBACK_HOSTS`, and `OPENAI_APPS_CHALLENGE`), then deploy
-them as Worker secrets:
+Set these Worker secrets separately per environment (locally use ignored `.dev.vars`).
 
-```sh
-pnpm build
-pnpm exec cf deploy --prebuilt --secrets-file /secure/path/app-auth-secrets.json
-```
+- `AUTH_CLIENT_ID` and `AUTH_CLIENT_SECRET` from the corresponding client.
+- `BETTER_AUTH_SECRET` generated independently for this app, e.g. `openssl rand -base64 32`.
+  Keep it stable and never copy the central Auth secret.
+- `AUTH_ALLOWED_SUBS` containing comma-separated shared Auth user IDs, including
+  every intended board owner. Never use emails or local Better Auth IDs. An empty list
+  closes access. Removing a subject blocks its sessions, MCP calls and event deliveries.
 
-For local development, set `AUTH_CLIENT_ID` and `AUTH_CLIENT_SECRET` in the ignored
-`.dev.vars`. These are app client credentials, never Auth's `BETTER_AUTH_SECRET`.
-Top-level redirects and backend token exchanges need no shared-domain cookies or
-cross-origin browser API calls. Without both credentials, sign-in returns 503.
-`OAUTH_KV` stores browser sessions, short-lived login state, and MCP tokens and grants.
+The only local provider is Better Auth genericOAuth with provider ID `sidequest`.
+The Worker requires a verified RS256 ID token and matching UserInfo subject before
+creating a local identity. Email is profile data only. Missing email falls back to
+`<sub>@users.sidequest.invalid`. Account linking and password login are disabled.
+After cutover retire the old callback and unused client credentials.
 
-Existing GitHub/ChatGPT-owned libraries are separate from the new Auth identity.
-No owners are merged by email. Existing GitHub browser sessions and MCP grants expire
-or can be revoked normally; operators must explicitly migrate ownership records if needed.
 Logout clears this app's session and interviewer connection. It does not sign out the
 central Auth account or other apps.
 

@@ -17,7 +17,7 @@ import { makeEnv } from "@test/helpers/fakes.ts";
 import { d1Adapter } from "@test/helpers/d1-adapter.ts";
 import { SQLiteD1 } from "@test/helpers/sqlite-d1.ts";
 
-const owner = "github%3A1";
+const owner = "auth%3A1";
 
 const databases: SQLiteD1[] = [];
 

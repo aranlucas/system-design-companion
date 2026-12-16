@@ -22,10 +22,9 @@ HTTP and MCP use the same room operations; persistence, undo, and collaboration
 must converge there. Scene transformations have no I/O. MCP is stateless: every
 board tool receives a diagram URL rather than a server-side agent session.
 
-D1 schema creation happens on first use in `src/worker/store.ts`; a fresh database
-needs no separate migration command. D1 also stores snapshot metadata, event
-subscriptions/signing secrets, and encrypted ChatGPT session state. `OAUTH_KV`
-stores browser sessions, login state, and MCP OAuth tokens/grants. R2 paths are
+Apply the Better Auth D1 migration before sign-in. Diagram tables initialize on first use. D1 also stores snapshot metadata, event
+subscriptions/signing secrets, encrypted ChatGPT session state, Better Auth sessions and login state. `OAUTH_KV`
+stores MCP OAuth tokens, consent and grants. R2 paths are
 `snapshots/<diagram>/<id>.json`, `templates/<id>.json`, and `files/<diagram>/<file>`.
 
 ## Collaboration and edits
@@ -86,7 +85,7 @@ Only the authenticated owner can open a board, fetch images, edit or connect a s
 The original key hash and library keys remain stored but grant no access.
 
 Browser sign-in and MCP consent use the same verified shared Auth subject.
-`openid-client` validates the upstream OIDC response; the OAuth provider validates
+Better Auth validates the upstream OIDC response. The Worker checks `AUTH_ALLOWED_SUBS` before provisioning and on access. The OAuth provider validates
 MCP bearer tokens. The MCP SDK's `authInfo` is a caller-supplied claim, so it must
 only receive the verified principal. Every MCP call requires `mcp:read`; mutations
 and view-control tools also challenge for `mcp:write`. A token does not replace the

@@ -41,6 +41,10 @@ export class SQLiteStatement {
     return new SQLiteStatement(this.db, this.sql, params);
   }
 
+  rows() {
+    return this.db.prepare(this.sql).all(...this.params);
+  }
+
   execute() {
     this.db.prepare(this.sql).run(...this.params);
 

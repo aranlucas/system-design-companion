@@ -1,4 +1,4 @@
-import { sha256 } from "@/shared/identity.ts";
+import { browserEnv, sessionCookie as signedCookie } from "@test/helpers/browser-principal.ts";
 import { promiseResult } from "@/shared/promise-result.ts";
 import { requiredTestValue } from "@test/helpers/required-test-value.ts";
 import type { JsonInput } from "@test/helpers/response-schemas.ts";
@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "@/worker/index.ts";
 import { deliverDiagramEvent } from "@/worker/events.ts";
 import { createDiagram, diagramUrl } from "@/worker/store.ts";
-import { makeEnv, testCtx, type TestEnv } from "@test/helpers/fakes.ts";
+import { testCtx, type TestEnv } from "@test/helpers/fakes.ts";
 
 const ORIGIN = "https://design.example";
 
@@ -41,7 +41,9 @@ type UpstreamFetch = (input: string | URL, init?: RequestInit) => Promise<Respon
 let upstream: ReturnType<typeof vi.fn<UpstreamFetch>>;
 
 beforeEach(() => {
-  env = makeEnv();
+  env = browserEnv();
+  env.env.AUTH_ALLOWED_SUBS = "123,456";
+  env.env.BETTER_AUTH_SECRET = "test-only-long-secret-for-session-signatures";
   env.env.AUTH_CLIENT_ID = "upstream-client";
   env.env.AUTH_CLIENT_SECRET = "upstream-secret";
   vi.stubGlobal("Cloudflare", { compatibilityFlags: { global_fetch_strictly_public: true } });
@@ -102,12 +104,7 @@ async function consent(scope = "mcp:read mcp:write", registeredClientId?: string
     state: "client-state",
   });
 
-  const sessionToken = crypto.randomUUID();
-  await env.kv.put(
-    `browser-session:${await sha256(sessionToken)}`,
-    JSON.stringify({ userId: "auth%3A123", expiresAt: Date.now() + 3600_000 }),
-  );
-  const sessionCookie = `__Host-sdc-session=${sessionToken}`;
+  const sessionCookie = signedCookie("123");
   const page = await call(`/authorize?${query.toString()}`, { headers: { cookie: sessionCookie } });
   expect(page.status).toBe(200);
   expect(page.headers.get("content-security-policy")).toContain("frame-ancestors");
@@ -259,6 +256,12 @@ describe("OAuth authorization", () => {
       `resource_metadata="${RESOURCE_METADATA}"`,
     );
     expect(response.headers.get("WWW-Authenticate")).toContain('scope="mcp:read"');
+  });
+
+  it("denies a previously issued grant after allowlist removal", async () => {
+    const { tokens: issued } = await tokens();
+    delete env.env.AUTH_ALLOWED_SUBS;
+    expect((await rpc(issued.access_token, "events/list")).status).toBe(403);
   });
 
   it("challenges an expired issued token and accepts a refreshed token without upstream Auth", async () => {
@@ -475,16 +478,11 @@ describe("OAuth authorization", () => {
 
   it("rejects approval after switching accounts in the same browser", async () => {
     const started = await consent();
-    const token = crypto.randomUUID();
-    await env.kv.put(
-      `browser-session:${await sha256(token)}`,
-      JSON.stringify({ userId: "auth%3A456", expiresAt: Date.now() + 3600_000 }),
-    );
 
     const response = await call("/authorize", {
       method: "POST",
       headers: {
-        cookie: started.cookie.replace(started.sessionCookie, `__Host-sdc-session=${token}`),
+        cookie: started.cookie.replace(started.sessionCookie, signedCookie("456")),
       },
       body: new URLSearchParams({ handle: started.handle, decision: "allow", scope: "mcp:read" }),
     });
@@ -538,9 +536,12 @@ describe("OAuth authorization", () => {
   });
 
   it("rejects forged upstream state and unsupported route methods", async () => {
-    expect((await call("/api/auth/callback?state=forged&code=attacker")).status).toBe(400);
+    expect((await call("/api/auth/callback/sidequest?state=forged&code=attacker")).status).toBe(
+      400,
+    );
     expect(
-      (await call("/api/auth/callback", { method: "POST", headers: { Origin: ORIGIN } })).status,
+      (await call("/api/auth/callback/sidequest", { method: "POST", headers: { Origin: ORIGIN } }))
+        .status,
     ).toBe(405);
     expect((await call("/authorize", { method: "PUT" })).status).toBe(405);
     expect(upstream).not.toHaveBeenCalled();

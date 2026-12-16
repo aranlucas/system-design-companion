@@ -1,47 +1,28 @@
-import { sha256 } from "../shared/identity.ts";
+import { browserUser, browserAuthConfigured, localAuth, loginAuth } from "./auth.ts";
+import { PROVIDER } from "./upstream-auth.ts";
+import { AUTHORIZE_ENDPOINT } from "./oauth-paths.ts";
+
 import { HTTPException } from "hono/http-exception";
 
 import { takeBudget } from "./request-limits.ts";
-import type { LoginState } from "./oidc.ts";
 
-const SESSION_SECONDS = 7 * 24 * 60 * 60;
+export { browserUser, browserAuthConfigured };
 
-const LOGIN_SECONDS = 600;
-
-type BrowserSession = { userId: string; expiresAt: number };
-
-function cookieName(request: Request, suffix: string) {
-  return `${new URL(request.url).protocol === "https:" ? "__Host-" : ""}sdc-${suffix}`;
-}
-
-function cookie(request: Request, suffix: string, value: string, seconds: number) {
-  return `${cookieName(request, suffix)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${new URL(request.url).protocol === "https:" ? "; Secure" : ""}`;
-}
-
-function cookieValue(request: Request, suffix: string) {
-  const name = cookieName(request, suffix);
-
-  return request.headers
-    .get("Cookie")
-    ?.split(";")
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(`${name}=`))
-    ?.slice(name.length + 1);
-}
-
-export async function browserUser(request: Request, env: Env): Promise<string | null> {
-  const token = cookieValue(request, "session");
-
-  if (!token || !/^[a-f0-9-]{36}$/.test(token)) {
-    return null;
+/** Only diagram pages, the homepage and our MCP consent route can be resumed after sign-in. */
+function loginDestination(request: Request, returnTo: string): string {
+  if (/^\/d\/[A-Za-z0-9_-]+$/.test(returnTo)) {
+    return returnTo;
   }
 
-  const session = await env.OAUTH_KV.get<BrowserSession>(
-    `browser-session:${await sha256(token)}`,
-    "json",
-  );
+  if (!returnTo.startsWith("/") || returnTo.startsWith("//") || returnTo.includes("\\")) {
+    return "/";
+  }
 
-  return session && session.expiresAt > Date.now() ? session.userId : null;
+  const url = new URL(returnTo, request.url);
+
+  return url.origin === new URL(request.url).origin && url.pathname === AUTHORIZE_ENDPOINT
+    ? url.pathname + url.search
+    : "/";
 }
 
 export async function requireBrowserUser(request: Request, env: Env) {
@@ -61,10 +42,6 @@ export function requireSameOrigin(request: Request) {
   }
 }
 
-export function browserAuthConfigured(env: Env): boolean {
-  return Boolean(env.AUTH_CLIENT_ID && env.AUTH_CLIENT_SECRET);
-}
-
 export async function browserLogin(request: Request, env: Env, returnTo = "/"): Promise<Response> {
   if (!browserAuthConfigured(env)) {
     throw new HTTPException(503, { message: "Auth sign-in is not configured." });
@@ -75,21 +52,22 @@ export async function browserLogin(request: Request, env: Env, returnTo = "/"): 
     `browser-login:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`,
     20,
   );
-  const { startLogin } = await import("./oidc.ts");
-  const { url, login } = await startLogin(request, env, returnTo, LOGIN_SECONDS);
-  const binding = crypto.randomUUID();
-  await env.OAUTH_KV.put(`browser-login:${await sha256(binding)}`, JSON.stringify(login), {
-    expirationTtl: LOGIN_SECONDS,
+  const auth = await loginAuth(request, env);
+
+  const { headers, response } = await auth.api.signInSocial({
+    body: { provider: PROVIDER, callbackURL: loginDestination(request, returnTo) },
+    headers: request.headers,
+    returnHeaders: true,
   });
 
-  return new Response(null, {
-    status: 302,
-    headers: {
-      Location: url.href,
-      "Set-Cookie": cookie(request, "login", binding, LOGIN_SECONDS),
-      "Cache-Control": "no-store",
-    },
-  });
+  if (!response.url) {
+    throw new HTTPException(502, { message: "Sign-in failed." });
+  }
+
+  headers.set("Location", response.url);
+  headers.set("Cache-Control", "no-store");
+
+  return new Response(null, { status: 302, headers });
 }
 
 export async function browserCallback(request: Request, env: Env): Promise<Response> {
@@ -97,58 +75,44 @@ export async function browserCallback(request: Request, env: Env): Promise<Respo
     throw new HTTPException(405, { message: "Use GET for the sign-in callback." });
   }
 
-  const url = new URL(request.url);
-  const binding = cookieValue(request, "login");
-  const key = binding ? `browser-login:${await sha256(binding)}` : "";
-  const login = key ? await env.OAUTH_KV.get<LoginState>(key, "json") : null;
-
-  if (!login || login.state !== url.searchParams.get("state") || login.expiresAt <= Date.now()) {
-    throw new HTTPException(400, {
-      message: "Sign-in expired or was not started in this browser.",
-    });
+  if (!request.headers.get("cookie")) {
+    throw new HTTPException(400, { message: "Missing sign-in state." });
   }
 
-  await env.OAUTH_KV.delete(key);
-  const headers = new Headers({ "Cache-Control": "no-store" });
-  headers.append("Set-Cookie", cookie(request, "login", "", 0));
+  const auth = await loginAuth(request, env);
+  const response = await auth.handler(request);
+  const location = response.headers.get("Location");
 
-  if (url.searchParams.has("error")) {
-    headers.set("Location", "/?signin=cancelled");
+  if (location?.startsWith("/")) {
+    const headers = new Headers(response.headers);
+    headers.set("Cache-Control", "no-store");
 
     return new Response(null, { status: 302, headers });
   }
 
-  const { finishLogin } = await import("./oidc.ts");
-  const userId = await finishLogin(request, env, login);
+  const error = location && new URL(location, request.url).searchParams.get("error");
 
-  const sessionToken = crypto.randomUUID();
+  if (error === "access_denied") {
+    return new Response(null, {
+      status: 302,
+      headers: { Location: "/?signin=cancelled", "Cache-Control": "no-store" },
+    });
+  }
 
-  const session: BrowserSession = {
-    userId,
-    expiresAt: Date.now() + SESSION_SECONDS * 1000,
-  };
-
-  await env.OAUTH_KV.put(`browser-session:${await sha256(sessionToken)}`, JSON.stringify(session), {
-    expirationTtl: SESSION_SECONDS,
+  throw new HTTPException(error?.includes("state") ? 400 : 502, {
+    message: "Sign-in failed. Please try again.",
   });
-  headers.append("Set-Cookie", cookie(request, "session", sessionToken, SESSION_SECONDS));
-  headers.set("Location", login.returnTo);
-
-  return new Response(null, { status: 302, headers });
 }
 
 export async function browserLogout(request: Request, env: Env): Promise<Response> {
   requireSameOrigin(request);
-  const token = cookieValue(request, "session");
 
-  if (token) {
-    await env.OAUTH_KV.delete(`browser-session:${await sha256(token)}`);
-  }
+  const headers = browserAuthConfigured(env)
+    ? (await localAuth(request, env).api.signOut({ headers: request.headers, returnHeaders: true }))
+        .headers
+    : new Headers();
 
-  const headers = new Headers({
-    "Set-Cookie": cookie(request, "session", "", 0),
-    "Cache-Control": "no-store",
-  });
+  headers.set("Cache-Control", "no-store");
 
   if (env.LWC_SECRET) {
     const { chatgptAuth } = await import("./chatgpt.ts");

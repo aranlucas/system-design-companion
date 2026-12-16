@@ -1,3 +1,4 @@
+import { browserEnv, sessionCookie } from "@test/helpers/browser-principal.ts";
 import { z } from "zod";
 import { promiseResult } from "@/shared/promise-result.ts";
 import { requiredTestValue } from "@test/helpers/required-test-value.ts";
@@ -18,20 +19,20 @@ import { describe, expect, it, vi } from "vitest";
 import { apiErrorMessage, type ApiFailure } from "@/app/api-error.ts";
 import worker from "@/worker/index.ts";
 import { createDiagram } from "@/worker/store.ts";
-import { makeEnv, testCtx, type TestEnv } from "@test/helpers/fakes.ts";
+import { testCtx, type TestEnv } from "@test/helpers/fakes.ts";
 
 function req(path: string, init?: RequestInit): Request {
   const headers = new Headers(init?.headers);
 
   if (!headers.has("Cookie")) {
-    headers.set("Cookie", "sdc-session=11111111-1111-1111-1111-111111111111");
+    headers.set("Cookie", sessionCookie());
   }
 
   if (!headers.has("Origin")) {
-    headers.set("Origin", "http://localhost");
+    headers.set("Origin", "https://design.example");
   }
 
-  return new Request(`http://localhost${path}`, { ...init, headers });
+  return new Request(`https://design.example${path}`, { ...init, headers });
 }
 
 /** The Worker's default export, with the execution context the runtime always passes. */
@@ -106,7 +107,7 @@ const put = (env: TestEnv, path: string, bytes: BodyInit, type = "image/png") =>
 
 describe("diagrams API", () => {
   it("rejects old links for signed-out and non-owner requests", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const board = await create(env, "Private");
     env.db.library.set(board.id, "legacy");
     const redirect = await call(env, req(`/d/${board.id}?k=legacy`));
@@ -140,11 +141,11 @@ describe("diagrams API", () => {
   });
 
   it("lists existing and agent-created diagrams without browser history, preserving old links", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const old = await create(env, "Existing board");
     requiredTestValue(env.db.diagrams.get(old.id)).created_at = 1;
     // MCP uses the same createDiagram function, without any browser registration.
-    const agent = await createDiagram(env.env, "Agent board", undefined, "github%3A1");
+    const agent = await createDiagram(env.env, "Agent board", undefined, "auth%3A1");
     await post(env, `/api/d/${old.id}/template`, { name: "Template" });
     const response = await call(env, req("/api/diagrams"));
     expect(response.status).toBe(200);
@@ -169,7 +170,7 @@ describe("diagrams API", () => {
   });
 
   it("returns an empty server library before any boards exist", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     expect(await (await call(env, req("/api/diagrams"))).json()).toEqual({
       items: [],
       nextCursor: null,
@@ -177,7 +178,7 @@ describe("diagrams API", () => {
   });
 
   it("paginates tied timestamps without duplicates, even after insertion and cursor-row deletion", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
 
     const created = await Promise.all(
       Array.from({ length: 5 }, (_, i) => create(env, `Board ${i}`)),
@@ -232,7 +233,7 @@ describe("diagrams API", () => {
   });
 
   it("rejects invalid pagination parameters", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
 
     const params = [
       "limit=0",
@@ -254,7 +255,7 @@ describe("diagrams API", () => {
   });
 
   it("deletes only an authorized board and disables old and library links", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const [target, keep] = await Promise.all([create(env, "Prod smoke"), create(env, "Keep")]);
 
     const page = diagramPageSchema.parse(
@@ -267,7 +268,7 @@ describe("diagrams API", () => {
     expect((await call(env, req(`/api/d/${target.id}?k=wrong`, { method: "DELETE" }))).status).toBe(
       403,
     );
-    env.db.owners.set(target.id, "github%3A1");
+    env.db.owners.set(target.id, "auth%3A1");
     expect(
       (await call(env, req(`/api/d/${target.id}?k=${libraryKey}`, { method: "DELETE" }))).status,
     ).toBe(204);
@@ -289,13 +290,13 @@ describe("diagrams API", () => {
   });
 
   it("creates a diagram and serves its private URL", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "HLD");
     expect(d.name).toBe("HLD");
     expect(d.id).toMatch(/^[\w-]{21}$/);
     expect(d).not.toHaveProperty("key");
     const link = new URL(d.link);
-    expect(link.origin).toBe("http://localhost");
+    expect(link.origin).toBe("https://design.example");
     expect(link.pathname).toBe(`/d/${d.id}`);
     expect(link.search).toBe("");
 
@@ -305,7 +306,7 @@ describe("diagrams API", () => {
   });
 
   it("rejects non-owners even with old keys with 403", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "HLD");
     env.db.owners.delete(d.id);
     const paths = [`/api/d/${d.id}`, `/api/d/${d.id}?k=wrong`, `/api/d/unknown-id`];
@@ -320,7 +321,7 @@ describe("diagrams API", () => {
   });
 
   it("renames through D1 and the room together", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "Old");
     const res = await post(env, `/api/d/${d.id}/rename`, { name: "  New  " });
     expect(res.status).toBe(200);
@@ -330,7 +331,7 @@ describe("diagrams API", () => {
   });
 
   it("rejects invalid room names without changing the saved name", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "Original");
 
     const responses = await Promise.all(
@@ -346,7 +347,7 @@ describe("diagrams API", () => {
   });
 
   it("creates from a builtin template into the live room", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "Web", "builtin:web-baseline");
     const g = await requiredTestValue(env.rooms.get(d.id)).getGraph();
     expect(g.nodes).toHaveLength(9);
@@ -354,7 +355,7 @@ describe("diagrams API", () => {
   });
 
   it("creates from a saved template via the seed path", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const src = await create(env, "Src", "builtin:read-heavy");
     const tpl = await post(env, `/api/d/${src.id}/template`, { name: "Saved" });
     expect(tpl.status).toBe(200);
@@ -366,7 +367,7 @@ describe("diagrams API", () => {
   });
 
   it("fails loudly on unknown templates", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const res = await post(env, "/api/diagrams", { name: "X", template: "nope" });
     expect(res.status).toBe(403);
     expect((errorBodySchema.parse(await body(res)) satisfies ErrorBody).error).toMatch(
@@ -376,7 +377,7 @@ describe("diagrams API", () => {
   });
 
   it("lists builtin and saved templates", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
 
     const before = templateInfoSchema
       .array()
@@ -396,7 +397,7 @@ describe("diagrams API", () => {
 
 describe("snapshots API", () => {
   it("snapshots, lists and restores", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "V");
     const room = requiredTestValue(env.rooms.get(d.id));
     await room.applyPatch([{ op: "add_node", label: "A" }], "human");
@@ -419,7 +420,7 @@ describe("snapshots API", () => {
   });
 
   it("tidies through HTTP as the system origin", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "T");
     await requiredTestValue(env.rooms.get(d.id)).applyPatch(
       [{ op: "add_node", label: "A" }],
@@ -438,7 +439,7 @@ describe("files API", () => {
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
 
   it("stores an image in R2 and serves it back to owners only", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "F");
     expect((await put(env, `/api/d/${d.id}/files/abc123`, png)).status).toBe(204);
     // Content-addressed: a second upload of the same id is a no-op.
@@ -455,7 +456,7 @@ describe("files API", () => {
   });
 
   it("rejects non-images and files over 4 MB", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "F");
     const path = `/api/d/${d.id}/files/x`;
     expect((await put(env, path, "<html>", "text/html")).status).toBe(415);
@@ -464,7 +465,7 @@ describe("files API", () => {
   });
 
   it("copies referenced images into templates and diagrams made from them", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "Source");
     await requiredTestValue(env.rooms.get(d.id)).seed([
       {
@@ -496,7 +497,7 @@ describe("files API", () => {
 
 describe("request validation", () => {
   it.each(invalidBodies)("rejects invalid JSON fields on %s: %j", async (route, payload) => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "Validation");
     const path = route.startsWith("/api/") ? route : `/api/d/${d.id}${route}`;
     const response = await post(env, path, payload);
@@ -510,7 +511,7 @@ describe("request validation", () => {
   });
 
   it("rejects malformed JSON instead of treating it as an empty tidy request", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "Validation");
 
     const response = await call(
@@ -528,7 +529,7 @@ describe("request validation", () => {
   });
 
   it("keeps name defaults, trims names, and accepts JSON media types", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const response = await post(env, "/api/diagrams", {});
     expect(response.status).toBe(200);
     const d = createdSchema.parse(await response.json()) satisfies Created;
@@ -552,7 +553,7 @@ describe("request validation", () => {
   });
 
   it("checks authorization before parsing protected request bodies", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "Validation");
     env.db.owners.delete(d.id);
     const response = await post(env, `/api/d/${d.id}/rename?k=wrong`, { name: 42 });
@@ -563,7 +564,7 @@ describe("request validation", () => {
 
 describe("routing", () => {
   it("authorizes diagram and WebSocket subpaths before dispatching", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "Protected");
 
     const paths = [
@@ -584,14 +585,14 @@ describe("routing", () => {
     expect(await Promise.all(responses.map((response) => response.json()))).toEqual(
       paths.map(() => ({ error: "invalid link" })),
     );
-    env.db.owners.set(d.id, "github%3A1");
+    env.db.owners.set(d.id, "auth%3A1");
     const unknown = await call(env, req(`/api/d/${d.id}/unknown`));
     expect(unknown.status).toBe(404);
     expect(await unknown.json()).toEqual({ error: "not found" });
   });
 
   it("forwards the original WebSocket request and response to the authorized room", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "Socket");
     const response = new Response("room response", { headers: { "X-Room": d.id } });
 
@@ -605,7 +606,7 @@ describe("routing", () => {
   });
 
   it("keeps file ID restrictions and strict paths", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const d = await create(env, "Paths");
 
     const paths = [
@@ -624,30 +625,31 @@ describe("routing", () => {
   });
 
   it("answers an unauthenticated MCP request with an OAuth challenge", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const response = await post(env, "/mcp", {});
     expect(response.status).toBe(401);
     const challenge = response.headers.get("WWW-Authenticate") ?? "";
     // The client follows this to the RFC 9728 document, which names the issuer.
     expect(challenge).toContain("Bearer");
     expect(challenge).toContain(
-      'resource_metadata="http://localhost/.well-known/oauth-protected-resource/mcp"',
+      'resource_metadata="https://design.example/.well-known/oauth-protected-resource/mcp"',
     );
     expect(challenge).toContain('scope="mcp:read"');
     expect(challenge).not.toContain("error=");
   });
 
   it("publishes protected resource metadata naming this deployment as the issuer", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
     const response = await call(env, req("/.well-known/oauth-protected-resource/mcp"));
     expect(response.status).toBe(200);
     const doc = protectedResourceSchema.parse(await response.json()) satisfies ProtectedResource;
-    expect(doc.resource).toBe("http://localhost/mcp");
-    expect(doc.authorization_servers).toEqual(["http://localhost"]);
+    expect(doc.resource).toBe("https://design.example/mcp");
+    expect(doc.authorization_servers).toEqual(["https://design.example"]);
   });
 
   it("reports that sign-in is unavailable until Auth client credentials are set", async () => {
-    const env = makeEnv();
+    const env = browserEnv();
+    delete env.env.AUTH_CLIENT_ID;
     const response = await call(env, req("/authorize?response_type=code&client_id=x"));
     expect(response.status).toBe(503);
     expect(await response.text()).toContain("AUTH_CLIENT_ID");

@@ -14,7 +14,7 @@ export class SQLiteD1 {
       this.sql.exec("BEGIN");
 
       try {
-        const results = statements.map((statement) => statement.execute());
+        const results = statements.map((statement) => statement.rows());
         this.sql.exec("COMMIT");
 
         return results;

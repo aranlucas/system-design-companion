@@ -321,7 +321,7 @@ describe("events/subscribe", () => {
     expect(receiver.deliveries[0].body).toMatchObject({ type: "verification" });
 
     const row = env.db.event_subscriptions.get(requiredTestValue(result).id);
-    expect(row).toMatchObject({ user_id: "github%3A1", event_name: "diagram.changed" });
+    expect(row).toMatchObject({ user_id: "auth%3A1", event_name: "diagram.changed" });
 
     expect(JSON.stringify(row)).not.toContain("?k=");
   });
@@ -786,7 +786,7 @@ describe("webhook delivery lifecycle", () => {
 
   it("stops delivery when the consent grant is revoked", async () => {
     const { room, ctx } = await watched("diagram.renamed");
-    env.kv.values.delete("grant:github%3A1:test-grant");
+    env.kv.values.delete("grant:auth%3A1:test-grant");
     await room.rename("Disconnected");
     await ctx.drain();
     expect(receiver.events()).toHaveLength(0);
