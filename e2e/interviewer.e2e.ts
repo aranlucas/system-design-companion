@@ -4,7 +4,7 @@ import { storedElementsSchema } from "../src/shared/schemas.ts";
 import { expect } from "e2e";
 import { z } from "zod";
 
-import { test } from "./fixtures.ts";
+import { test, type MockWorkspace } from "./fixtures.ts";
 import { live } from "./web-engine.ts";
 
 declare global {
@@ -301,6 +301,8 @@ for (const { reason, message } of finalCloses) {
     // Longer than partysocket's maximum backoff.
     await live.page().clock.runFor(15_000);
     expect(workspace.connections).toBe(1);
+    // Nothing is unsaved, so there is nothing to offer.
+    await expect(screen.getByRole("button", "Download local copy")).toHaveCount(0);
   });
 }
 
@@ -464,3 +466,170 @@ test("a full board offers a local copy until the room saves the changes", async 
   await expect(download).toHaveCount(0);
   await expect(message).toHaveCount(0);
 });
+
+/** Draws with the page clock held, then lets the tab send what was drawn. */
+async function drawHeld(tool: "Rectangle" | "Ellipse", x: number) {
+  const page = live.page();
+  await page.getByRole("button", { name: tool, exact: true }).click();
+  await page.mouse.move(x, 300);
+  await page.mouse.down();
+  await page.mouse.move(x + 150, 400);
+  await page.mouse.up();
+  await page.keyboard.press("Escape");
+  await page.clock.runFor(100);
+}
+
+async function deleteAll() {
+  const page = live.page();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Delete");
+  await expect
+    .poll(() => live.page().evaluate(() => window.excalidrawAPI?.getSceneElements().length))
+    .toBe(0);
+}
+
+/** Holds reconnects, so a test decides when the tab comes back. */
+async function holdClock() {
+  const now = Date.now();
+  await live.page().clock.install({ time: now });
+  await live.page().clock.pauseAt(now + 1000);
+}
+
+/** Runs the held clock until the tab has reconnected and resent its edits. */
+async function reconnect(connections: () => number) {
+  const before = connections();
+  await expect
+    .poll(async () => {
+      await live.page().clock.runFor(500);
+
+      return connections();
+    })
+    .toBeGreaterThan(before);
+  await live.page().clock.runFor(100);
+}
+
+test("reloading a full board warns about the refused edits", async ({
+  app,
+  browser,
+  screen,
+  workspace,
+}) => {
+  await app.open("/d/practice");
+  await expect.poll(() => workspace.connections).toBe(1);
+  await holdClock();
+  const dialogs: string[] = [];
+  await browser.onDialog("dismiss");
+  live.page().on("dialog", (dialog) => {
+    dialogs.push(dialog.type());
+  });
+
+  workspace.full = true;
+  await drawHeld("Rectangle", 350);
+  await expect(screen.getByRole("button", "Download local copy")).toBeVisible();
+  await live.page().evaluate(() => location.reload());
+  await expect.poll(() => dialogs).toEqual(["beforeunload"]);
+});
+
+test("undoing the refused element frees a full board without losing a stored deletion", async ({
+  app,
+  screen,
+  workspace,
+}) => {
+  const updates = (type: string) =>
+    workspace.elements
+      .flatMap((update) => update.elements)
+      .filter((element) => element.type === type);
+
+  const download = screen.getByRole("button", "Download local copy");
+
+  await app.open("/d/practice");
+  await expect.poll(() => workspace.connections).toBe(1);
+  await holdClock();
+  await drawHeld("Rectangle", 350);
+  await expect.poll(() => updates("rectangle").length).toBeGreaterThan(0);
+  workspace.remoteElements = updates("rectangle").slice(-1);
+
+  workspace.full = true;
+  await drawHeld("Ellipse", 600);
+  await expect(download).toBeVisible();
+
+  await screen.getByRole("button", "Undo").tap();
+  await deleteAll();
+  await reconnect(() => workspace.connections);
+
+  await expect.poll(() => updates("rectangle").at(-1)?.isDeleted).toBe(true);
+  expect(updates("ellipse")).toEqual([]);
+  await expect(download).toHaveCount(0);
+  // Longer than the maximum backoff: the room had no reason to close the tab again.
+  const { connections } = workspace;
+  await live.page().clock.runFor(15_000);
+  expect(workspace.connections).toBe(connections);
+});
+
+test("a deletion is sent when the room may have stored the element", async ({ app, workspace }) => {
+  await app.open("/d/practice");
+  await expect.poll(() => workspace.connections).toBe(1);
+  await holdClock();
+  workspace.loseUpdates = true;
+  await drawHeld("Rectangle", 350);
+  await workspace.disconnect();
+  await deleteAll();
+  workspace.loseUpdates = false;
+  await reconnect(() => workspace.connections);
+  await expect
+    .poll(() => workspace.elements.flatMap((update) => update.elements))
+    .toEqual([expect.objectContaining({ type: "rectangle", isDeleted: true })]);
+});
+
+const closedWithUnsavedWork = [
+  {
+    reason: "Sign in again",
+    message: "Your access to this diagram needs a new sign-in.",
+    close: async (workspace: MockWorkspace) => {
+      workspace.signInExpired = true;
+      await drawHeld("Rectangle", 350);
+    },
+  },
+  {
+    reason: "Diagram deleted",
+    message: "This diagram is no longer available.",
+    close: async (workspace: MockWorkspace) => {
+      workspace.full = true;
+      await drawHeld("Rectangle", 350);
+      // The board goes away after the tab reconnects, before the resend is answered.
+      workspace.loseUpdates = true;
+      await reconnect(() => workspace.connections);
+      await workspace.disconnect(1008, "Diagram deleted");
+    },
+  },
+];
+
+for (const { reason, message, close } of closedWithUnsavedWork) {
+  test(`a "${reason}" close keeps unsaved work downloadable`, async ({
+    app,
+    screen,
+    workspace,
+  }) => {
+    const page = live.page;
+    await app.open("/d/practice");
+    await expect.poll(() => workspace.connections).toBe(1);
+    await holdClock();
+    await close(workspace);
+
+    const dialog = page().getByRole("dialog");
+    await expect.poll(() => dialog.innerText()).toContain(message);
+    await app.screenshot("closed-dialog");
+    const pending = page().waitForEvent("download");
+    await dialog.getByRole("button", { name: "Download local copy" }).click();
+    const file = await pending;
+    const copy = savedFileSchema.parse(JSON.parse(await readFile(await file.path(), "utf8")));
+    expect(copy.elements).toEqual([expect.objectContaining({ type: "rectangle" })]);
+
+    // Dismissing the dialog must not take the only copy of the work with it.
+    await page().keyboard.press("Escape");
+    await expect.poll(() => dialog.count()).toBe(0);
+    await expect(screen.getByText(message, { exact: false })).toBeVisible();
+    await expect(screen.getByRole("button", "Download local copy")).toBeVisible();
+    await app.screenshot("closed-badge");
+  });
+}

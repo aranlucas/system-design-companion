@@ -492,6 +492,29 @@ describe("concurrent-edit merge rule", () => {
     expect(sender.sent).toHaveLength(1);
   });
 
+  // The tab treats a refusal as "none of these were stored", so a frame already on its way
+  // when the room closed must not slip in, even if it would fit by itself.
+  it("stores nothing more from a connection it refused", async () => {
+    const { env } = makeEnv();
+    const room = await makeRoom(env);
+    const refused = makeWs();
+
+    const send = (ws: WebSocket, elements: El[]) =>
+      room.webSocketMessage(ws, JSON.stringify({ type: "update", elements, confirm: true }));
+
+    await send(
+      makeWs(),
+      Array.from({ length: MAX_SCENE_ELEMENTS - 1 }, (_, i) => rect(`n${i}`, 0, 0)),
+    );
+    await send(refused, [rect("a", 0, 0), rect("b", 0, 0)]);
+    await send(refused, [rect("a", 0, 0)]);
+    expect(refused.sent).toEqual([]);
+    expect(await room.getRaw()).toHaveLength(MAX_SCENE_ELEMENTS - 1);
+
+    await send(makeWs(), [rect("a", 0, 0)]);
+    expect(await room.getRaw()).toHaveLength(MAX_SCENE_ELEMENTS);
+  });
+
   // A duplicated wire ID must obey the same version/nonce contract as separate messages.
   it.each([
     { reverse: false, tie: false },
