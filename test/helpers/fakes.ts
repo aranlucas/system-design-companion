@@ -10,19 +10,6 @@ import type { Viewport } from "@/shared/protocol.ts";
 import type { McpPrincipal } from "@/worker/principal.ts";
 import { DiagramRoom } from "@/worker/room.ts";
 
-export { FakeKV } from "@test/helpers/fake-kv.ts";
-
-export {
-  FakeD1,
-  type DiagramRow,
-  type SnapshotRow,
-  type EventSubscriptionRow,
-} from "@test/helpers/fake-d1.ts";
-
-export { FakeR2 } from "@test/helpers/fake-r2.ts";
-
-export { FakeDOSql } from "@test/helpers/fake-do-sql.ts";
-
 type StoredSqlRow = Record<string, string | number>;
 
 function sqliteCursor<T extends Record<string, SqlStorageValue>>(
