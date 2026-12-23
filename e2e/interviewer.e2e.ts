@@ -1,6 +1,8 @@
+import { readFile } from "node:fs/promises";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { storedElementsSchema } from "../src/shared/schemas.ts";
 import { expect } from "e2e";
+import { z } from "zod";
 
 import { test } from "./fixtures.ts";
 import { live } from "./web-engine.ts";
@@ -326,3 +328,139 @@ for (const { code, reason, status } of recoverableCloses) {
     await expect.poll(() => workspace.connections, { timeout: 10_000 }).toBe(2);
   });
 }
+
+const savedFileSchema = z.object({
+  type: z.literal("excalidraw"),
+  elements: z.array(z.looseObject({ id: z.string() })),
+  files: z.record(z.string(), z.looseObject({ dataURL: z.string() })),
+});
+
+test("a full board offers a local copy until the room saves the changes", async ({
+  app,
+  browser,
+  screen,
+  workspace,
+}) => {
+  const page = live.page;
+  const pixel = "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=";
+
+  const draw = async (tool: string, x: number) => {
+    await screen.getByRole("button", tool, { exact: true }).tap();
+    await browser.mouse.move(x, 300);
+    await browser.mouse.down();
+    await browser.mouse.move(x + 150, 400);
+    await browser.mouse.up();
+    await browser.keyboard.press("Escape");
+  };
+
+  const idOf = async (type: string) => {
+    const scene = storedElementsSchema.parse(
+      await page().evaluate(() => window.excalidrawAPI?.getSceneElements()),
+    );
+
+    return scene.find((element) => element.type === type)?.id;
+  };
+
+  const savedIds = () =>
+    workspace.elements.flatMap((update) => update.elements).map((element) => element.id);
+
+  const message = screen.getByText("Diagram is full. Your latest changes are not saved.");
+  const download = screen.getByRole("button", "Download local copy");
+
+  await app.open("/d/practice");
+  await expect.poll(() => workspace.connections).toBe(1);
+  await expect(download).toHaveCount(0);
+
+  // Installed before the refusal, so the reconnect timer is held too.
+  const now = Date.now();
+  await page().clock.install({ time: now });
+  await page().clock.pauseAt(now + 1000);
+  workspace.full = true;
+  await draw("Rectangle", 350);
+  await page().clock.runFor(100);
+  await expect(download).toBeVisible();
+  await expect(message).toBeVisible();
+  await app.screenshot("full-board");
+
+  // The canvas must still accept edits.
+  await draw("Ellipse", 600);
+  const rectangle = await idOf("rectangle");
+  const ellipse = await idOf("ellipse");
+  expect(rectangle).toBeDefined();
+  expect(ellipse).toBeDefined();
+  await page().evaluate((dataURL) => {
+    const api = window.excalidrawAPI;
+    const [drawn] = api?.getSceneElements() ?? [];
+
+    if (!api || !drawn) {
+      throw new Error("Drawing did not reach the canvas");
+    }
+
+    const image = {
+      ...drawn,
+      id: "local-image",
+      type: "image",
+      fileId: "local-file",
+      status: "pending",
+      scale: [1, 1],
+      crop: null,
+    };
+
+    const file = { id: "local-file", dataURL, mimeType: "image/gif", created: 1 };
+    // SAFETY: Every BinaryFileData field is set above; only its nominal id and dataURL brands are missing.
+    api.addFiles([file as never]);
+    // SAFETY: A complete drawn element plus every image-only field; only the fileId brand is missing.
+    api.updateScene({ elements: [...api.getSceneElements(), image as never] });
+  }, pixel);
+
+  expect(workspace.connections).toBe(1);
+
+  const pending = page().waitForEvent("download");
+  await download.tap();
+  const file = await pending;
+  expect(file.suggestedFilename()).toBe("practice.excalidraw");
+  const copy = savedFileSchema.parse(JSON.parse(await readFile(await file.path(), "utf8")));
+  expect(copy.elements.map((element) => element.id)).toEqual(
+    expect.arrayContaining([rectangle, ellipse, "local-image"]),
+  );
+  expect(copy.files["local-file"]?.dataURL).toBe(pixel);
+  expect(savedIds()).toEqual([]);
+
+  // Reconnecting is not saving: the first sync arrives, but the resend is still held.
+  const [drawn] = storedElementsSchema.parse(
+    await page().evaluate(() => window.excalidrawAPI?.getSceneElements()),
+  );
+
+  workspace.remoteElements = [{ ...drawn, id: "from-room", index: "a9" }].flatMap((element) =>
+    storedElementsSchema.parse([element]),
+  );
+
+  const before = workspace.connections;
+
+  // Stop right after the sync, before the 60 ms send timer.
+  await expect
+    .poll(async () => {
+      if (workspace.connections === before) {
+        await page().clock.runFor(500);
+      }
+
+      return page().evaluate(() =>
+        window.excalidrawAPI?.getSceneElements().some((element) => element.id === "from-room"),
+      );
+    })
+    .toBe(true);
+  await expect(download).toBeVisible();
+
+  // The room refuses the resend too.
+  await page().clock.runFor(100);
+  await expect(download).toBeVisible();
+  expect(savedIds()).toEqual([]);
+
+  workspace.full = false;
+  await page().clock.resume();
+  await expect
+    .poll(savedIds, { timeout: 15_000 })
+    .toEqual(expect.arrayContaining([rectangle, ellipse, "local-image"]));
+  await expect(download).toHaveCount(0);
+  await expect(message).toHaveCount(0);
+});

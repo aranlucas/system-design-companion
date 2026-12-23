@@ -12,6 +12,7 @@ import {
   MainMenu,
   Sidebar,
   WelcomeScreen,
+  serializeAsJSON,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
@@ -223,7 +224,28 @@ function useCanvasActions(
     }
   };
 
-  return { loadLibrary, open, openRename, tidy, shareLink, copy };
+  const downloadCopy = () => {
+    const api = apiRef.current;
+
+    if (!api) {
+      return;
+    }
+
+    const scene = serializeAsJSON(
+      api.getSceneElements(),
+      api.getAppState(),
+      api.getFiles(),
+      "local",
+    );
+
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([scene], { type: "application/json" }));
+    link.download = `${id}.excalidraw`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+
+  return { loadLibrary, open, openRename, tidy, shareLink, copy, downloadCopy };
 }
 
 export function Canvas({ id }: CanvasProps) {
@@ -239,13 +261,14 @@ export function Canvas({ id }: CanvasProps) {
     peers,
     loaded,
     isOffline,
+    isFull,
     heart,
     scheduleSend,
     sendPresence,
     onPointerUpdate,
   } = useCanvasRoom(id, flash);
 
-  const { loadLibrary, open, openRename, tidy, shareLink, copy } = useCanvasActions(
+  const { loadLibrary, open, openRename, tidy, shareLink, copy, downloadCopy } = useCanvasActions(
     id,
     apiRef,
     flash,
@@ -281,12 +304,22 @@ export function Canvas({ id }: CanvasProps) {
         isCollaborating={peers > 1}
         // This native badge renders on phones too; the installed mobile UI omits toasts.
         viewportStatusFrame={
-          isOffline || notice
+          isFull || isOffline || notice
             ? {
                 border: false,
                 label: {
                   // A notice is brief and can explain the disconnect, so it shows first.
-                  label: notice ?? "Offline, reconnecting…",
+                  label: isFull ? (
+                    <span className="full-board">
+                      {notice && <span className="full-board-notice">{notice}</span>}
+                      <span role="alert">Diagram is full. Your latest changes are not saved.</span>
+                      <button type="button" onClick={downloadCopy}>
+                        Download local copy
+                      </button>
+                    </span>
+                  ) : (
+                    (notice ?? "Offline, reconnecting…")
+                  ),
                   background: "var(--color-surface-low)",
                   color: "var(--text-primary-color)",
                 },

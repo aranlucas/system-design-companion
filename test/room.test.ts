@@ -464,6 +464,34 @@ describe("concurrent-edit merge rule", () => {
     expect(await room.getRaw()).toHaveLength(MAX_SCENE_ELEMENTS);
   });
 
+  it("confirms a stored update only to the tab that asked", async () => {
+    const { env } = makeEnv();
+    const ctx = makeRoomCtx();
+    const room = new DiagramRoom(ctx.ctx, env);
+    await room.init("confirm", "Confirm");
+    const sender = makeWs();
+    const observer = makeWs();
+    ctx.addWs(sender);
+    ctx.addWs(observer);
+
+    const send = (elements: El[], confirm?: true) =>
+      room.webSocketMessage(sender, JSON.stringify({ type: "update", elements, confirm }));
+
+    // A tab from before this message existed cannot parse it, so it must never receive one.
+    await send([rect("quiet", 0, 0)]);
+    expect(sender.sent).toEqual([]);
+
+    await send([rect("asked", 0, 0)], true);
+    expect(sender.sent.map((raw) => serverMessageSchema.parse(JSON.parse(raw)))).toEqual([
+      { type: "saved" },
+    ]);
+    expect(observer.sent.some((raw) => raw.includes("saved"))).toBe(false);
+
+    const tooMany = Array.from({ length: MAX_SCENE_ELEMENTS }, (_, i) => rect(`n${i}`, 0, 0));
+    await send(tooMany, true);
+    expect(sender.sent).toHaveLength(1);
+  });
+
   // A duplicated wire ID must obey the same version/nonce contract as separate messages.
   it.each([
     { reverse: false, tie: false },
