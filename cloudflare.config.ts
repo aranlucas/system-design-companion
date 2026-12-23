@@ -1,19 +1,25 @@
 import { bindings, defineConfig, exports } from "cf/config";
 
 import { RUN_WORKER_FIRST } from "./src/worker/oauth-paths.ts";
+import * as entrypoint from "./src/worker/index.ts" with { type: "cf-worker" };
 
 const COMPATIBILITY_FLAGS = ["nodejs_compat", "global_fetch_strictly_public"];
+
+// Durable Object history: DiagramRoom was provisioned as a SQLite class; keep it declared.
+const worker = {
+  name: "system-design-companion",
+  compatibilityDate: "2026-09-01",
+  entrypoint,
+  exports: {
+    DiagramRoom: exports.durableObject({ storage: "sqlite" }),
+  },
+};
 
 export default defineConfig((ctx) => {
   return {
     worker: {
-      exports: {
-        DiagramRoom: exports.durableObject({ storage: "sqlite" }),
-      },
-      name: "system-design-companion",
-      compatibilityDate: "2026-09-01",
+      ...worker,
       compatibilityFlags: COMPATIBILITY_FLAGS,
-      entrypoint: "src/worker/index.ts",
       observability: {
         enabled: true,
       },
@@ -21,6 +27,8 @@ export default defineConfig((ctx) => {
         notFoundHandling: "single-page-application",
         runWorkerFirst: RUN_WORKER_FIRST,
       },
+      // Previews get their own D1, R2 and OAuth KV so they never touch production data.
+      // Each Preview also gets its own Durable Object storage.
       env: {
         DB: bindings.d1({
           name: ctx.isPreview ? "system-design-companion-preview" : "system-design-companion",
@@ -31,16 +39,13 @@ export default defineConfig((ctx) => {
         BUCKET: bindings.r2({
           name: ctx.isPreview ? "system-design-companion-preview" : "system-design-companion",
         }),
-        // bindings.kv takes only the id; wrangler.jsonc is where the name lives.
         OAUTH_KV: bindings.kv({
           id: ctx.isPreview
             ? "274ca9d72ca54cb39cb05ca61d50b21b"
             : "41212830bf3f4cf983bfe78f6e86a55d",
         }),
-        ROOM: bindings.durableObject({
-          worker: "system-design-companion",
-          exportName: "DiagramRoom",
-        }),
+        // Passing the Worker definition, not just its name, types env.ROOM as DiagramRoom.
+        ROOM: bindings.durableObject({ worker, exportName: "DiagramRoom" }),
         ASSETS: bindings.assets(),
       },
     },

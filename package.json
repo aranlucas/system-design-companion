@@ -16,7 +16,7 @@
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "check": "pnpm typecheck && pnpm lint && pnpm format:check",
-    "typecheck": "tsc -b",
+    "typecheck": "cf workers types && tsc -b",
     "cf-typegen": "cf workers types",
     "deploy:preview": "pnpm build:view && cf previews deploy",
     "lint:fix": "oxlint --fix",
