@@ -290,9 +290,10 @@ for (const { reason, message } of finalCloses) {
     screen,
     workspace,
   }) => {
+    await live.context().clock.install();
     await app.open("/d/practice");
     await expect.poll(() => workspace.connections).toBe(1);
-    await live.page().clock.install();
+    // Closing right after the first sync must not lose the message to the loaded state.
     await workspace.disconnect(1008, reason);
     await expect(screen.getByText(message, { exact: false })).toBeVisible();
     // Longer than partysocket's maximum backoff.

@@ -88,7 +88,12 @@ function isDiagramMetadata(value: unknown): value is DiagramMetadata {
   return metadataSchema.safeParse(value).success;
 }
 
-function useCanvasEditor(id: string, loaded: boolean, flash: (message: string) => void) {
+function useCanvasEditor(
+  id: string,
+  loaded: boolean,
+  closedReason: string | null,
+  flash: (message: string) => void,
+) {
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
 
   const access = useQuery({
@@ -108,6 +113,14 @@ function useCanvasEditor(id: string, loaded: boolean, flash: (message: string) =
   }, [api, retryAccess, flash]);
 
   useEffect(() => {
+    if (closedReason !== null) {
+      api?.updateScene({
+        appState: { isLoading: false, errorMessage: finalCloseMessage(closedReason) },
+      });
+
+      return;
+    }
+
     api?.updateScene({
       appState: {
         isLoading: !loaded && !access.error,
@@ -119,7 +132,7 @@ function useCanvasEditor(id: string, loaded: boolean, flash: (message: string) =
         ) : null,
       },
     });
-  }, [api, loaded, access.error, retry]);
+  }, [api, loaded, closedReason, access.error, retry]);
 
   return { api, setApi, hasAccess: access.isSuccess };
 }
@@ -129,7 +142,9 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
   const [peers, setPeers] = useState(1);
   const [loaded, setLoaded] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
-  const { api, setApi, hasAccess } = useCanvasEditor(id, loaded, flash);
+  /** Why the room closed this tab for good, or null while it may still reconnect. */
+  const [closedReason, setClosedReason] = useState<string | null>(null);
+  const { api, setApi, hasAccess } = useCanvasEditor(id, loaded, closedReason, flash);
   const synced = useRef(new Map<string, ElementSignature>()); // element id → last signature exchanged with the room
   const pendingSend = useRef<number | null>(null);
   const lastPresence = useRef("");
@@ -227,12 +242,7 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
 
       if (event.code === FINAL_CLOSE) {
         setIsOffline(false);
-        api?.updateScene({
-          appState: {
-            isLoading: false,
-            errorMessage: finalCloseMessage(event.reason),
-          },
-        });
+        setClosedReason(event.reason);
 
         return;
       }
