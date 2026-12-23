@@ -14,7 +14,7 @@ by leverage (four ranked findings plus one direction slice).
 | Plan                                          | Title                                                                                | Priority | Effort | Depends on | Status                    |
 | --------------------------------------------- | ------------------------------------------------------------------------------------ | -------- | ------ | ---------- | ------------------------- |
 | [001](001-in-memory-canvas-update-budget.md)  | Normal drawing never disconnects a canvas tab, and canvas updates stop waiting on D1 | P1       | S      | —          | DONE (shipped in this PR) |
-| [002](002-keep-named-checkpoints-listed.md)   | Named checkpoints stay listed and restorable however many agent edits follow         | P1       | S      | —          | TODO                      |
+| [002](002-keep-named-checkpoints-listed.md)   | Named checkpoints stay listed and restorable however many agent edits follow         | P1       | S      | —          | DONE                      |
 | [003](003-reserve-1008-for-deleted-boards.md) | Only a deleted board tells the tab "this diagram is no longer available"             | P1       | S      | 001        | TODO                      |
 | [004](004-retire-ci-baseline-replay.md)       | CI no longer rewrites source files to replay a one-off audit baseline                | P2       | S      | —          | DONE (PR #68)             |
 | [005](005-interview-finish-and-recap.md)      | The sidebar interview ends with a rubric-grounded recap (direction)                  | P2       | M      | 002        | TODO (maintainer gate)    |
