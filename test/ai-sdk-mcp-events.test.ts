@@ -156,7 +156,7 @@ describe("AI SDK MCP Events interoperability", () => {
         ),
       );
       expect(store.subscriptions.size).toBe(0);
-      expect(env.db.event_subscriptions.size).toBe(0);
+      expect(env.db.count("mcp_event_subscriptions")).toBe(0);
       await room.rename("After unsubscribe");
       await ctx.drain();
       expect(onEvent).toHaveBeenCalledTimes(3);

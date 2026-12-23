@@ -4,6 +4,7 @@ import { requiredTestValue } from "@test/helpers/required-test-value.ts";
 import { storedElementSchema, serverMessageSchema } from "@/shared/schemas.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_STROKE, type El, type ClientMessage } from "@/shared/protocol.ts";
+import { MAX_SCENE_ELEMENTS } from "@/worker/request-limits.ts";
 import { DiagramRoom, TOMBSTONE_TTL_MS } from "@/worker/room.ts";
 import { makeEnv, makeRoom, makeRoomCtx, makeWs } from "@test/helpers/fakes.ts";
 import { strictFake } from "@test/helpers/strict-fake.ts";
@@ -77,11 +78,14 @@ describe("DiagramRoom ops layer", () => {
     await room.init("private", "Private");
     const legacy = makeWs();
     legacy.serializeAttachment({ selection: [], focusedAt: 0 });
+    const close = vi.fn();
+    legacy.close = close;
     ctx.addWs(legacy);
     await room.webSocketMessage(
       legacy,
       JSON.stringify({ type: "update", elements: [rect("old", 1, 1)] }),
     );
+    expect(close).toHaveBeenCalledWith(1008, "Sign in again");
     expect(await room.getRaw()).toEqual([]);
     await room.rename("New name");
     expect(legacy.sent).toEqual([]);
@@ -269,6 +273,37 @@ describe("DiagramRoom ops layer", () => {
     expect(layout.snapshotId).toBeDefined();
   });
 
+  it("keeps a named checkpoint listed and restorable after a session of agent edits", async () => {
+    const { env } = makeEnv();
+    const room = await makeRoom(env);
+    let time = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (time += 1));
+
+    try {
+      const checkpoint = await room.snapshot("baseline before scaling");
+
+      for (let i = 0; i < 31; i++) {
+        // oxlint-disable-next-line no-await-in-loop -- each edit snapshots the previous one
+        await room.applyPatch([{ op: "add_node", label: `Node ${i}` }]);
+      }
+
+      const latest = await room.snapshot("after scaling");
+      const listed = await room.listSnapshots();
+      expect(listed.filter((s) => s.kind === "named").map((s) => s.id)).toEqual([
+        latest.id,
+        checkpoint.id,
+      ]);
+      expect(listed.filter((s) => s.kind === "auto")).toHaveLength(30);
+      const times = listed.map((s) => s.createdAt);
+      expect(times).toEqual(times.toSorted((a, b) => b - a));
+
+      await room.restore(checkpoint.id);
+      expect((await graphOf(room)).nodes ?? []).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("snapshots restore and undo", async () => {
     const { env } = makeEnv();
     const room = await makeRoom(env);
@@ -405,11 +440,28 @@ describe("concurrent-edit merge rule", () => {
         elements: [{ ...rect("bad", 0, 0), index: 42 }],
       }),
     );
-    expect(close).toHaveBeenCalledWith(1008, "Invalid canvas message");
+    expect(close).toHaveBeenCalledWith(4400, "Invalid canvas message");
     expect(ctx.sql.elements.size).toBe(0);
     const rehydrated = new DiagramRoom(ctx.ctx, env);
     await ctx.drain();
     expect(await rehydrated.getRaw()).toEqual([]);
+  });
+
+  it("closes a tab that exceeds the element limit with a recoverable code", async () => {
+    const { env } = makeEnv();
+    const room = await makeRoom(env);
+    const ws = makeWs();
+    const close = vi.fn();
+    ws.close = close;
+
+    const send = (elements: El[]) =>
+      room.webSocketMessage(ws, JSON.stringify({ type: "update", elements }));
+
+    await send(Array.from({ length: MAX_SCENE_ELEMENTS }, (_, i) => rect(`n${i}`, 0, 0)));
+    expect(close).not.toHaveBeenCalled();
+    await send([rect("one-too-many", 0, 0)]);
+    expect(close).toHaveBeenCalledWith(4413, "Diagram element limit reached");
+    expect(await room.getRaw()).toHaveLength(MAX_SCENE_ELEMENTS);
   });
 
   // A duplicated wire ID must obey the same version/nonce contract as separate messages.

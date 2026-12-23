@@ -51,8 +51,9 @@ saved scene and creates a safety snapshot before replacing the current scene;
 its result includes `undoSnapshotId`.
 
 Snapshots span R2 and D1 and are **not atomic**. A failure between the object write
-and metadata insertion can orphan data. Listings expose the latest 30 by default,
-with no pagination or automatic retention. Keep these limits in mind before
+and metadata insertion can orphan data. Listings expose the latest 50
+named checkpoints and, separately, the latest 30 automatic snapshots, with no
+pagination or automatic retention. Keep these limits in mind before
 promising complete history or bounded storage.
 
 Creation initializes the destination room and copies template files before

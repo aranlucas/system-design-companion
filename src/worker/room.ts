@@ -21,6 +21,7 @@ import type {
   MermaidParams,
   FocusViewParams,
 } from "../shared/protocol.ts";
+import { ROOM_CLOSE } from "../shared/protocol.ts";
 import { Scene, graphView, type Author, type Op } from "../shared/scene.ts";
 import { deliverDiagramEvent, type DiagramEventData } from "./events.ts";
 import { patchSnapshotName } from "./patch-name.ts";
@@ -82,6 +83,10 @@ function isTextFrame(value: string | ArrayBuffer): value is string {
 }
 
 const RPC_TIMEOUT_MS = 20_000;
+
+const NAMED_SNAPSHOT_LIMIT = 50;
+
+const AUTO_SNAPSHOT_LIMIT = 30;
 
 /**
  * How long a deleted element is kept before it is dropped from storage and `init`.
@@ -333,7 +338,7 @@ export class DiagramRoom extends DurableObject<Env> {
 
       for (const ws of this.ctx.getWebSockets()) {
         try {
-          ws.close(1008, "Diagram deleted");
+          ws.close(ROOM_CLOSE.deleted.code, ROOM_CLOSE.deleted.reason);
         } catch {
           /* already closed */
         }
@@ -451,7 +456,7 @@ export class DiagramRoom extends DurableObject<Env> {
     }
 
     if (!tabState(ws).ownerVerified) {
-      ws.close(1008, "Sign in again");
+      ws.close(ROOM_CLOSE.signIn.code, ROOM_CLOSE.signIn.reason);
 
       return;
     }
@@ -469,7 +474,7 @@ export class DiagramRoom extends DurableObject<Env> {
     try {
       msg = socketMessageSchema.parse(JSON.parse(text));
     } catch {
-      ws.close(1008, "Invalid canvas message");
+      ws.close(ROOM_CLOSE.invalidMessage.code, ROOM_CLOSE.invalidMessage.reason);
 
       return;
     }
@@ -487,7 +492,7 @@ export class DiagramRoom extends DurableObject<Env> {
         );
 
         if (this.els.size + newIds.size > MAX_SCENE_ELEMENTS) {
-          ws.close(1008, "Diagram element limit reached");
+          ws.close(ROOM_CLOSE.elementLimit.code, ROOM_CLOSE.elementLimit.reason);
 
           return;
         }
@@ -852,14 +857,18 @@ export class DiagramRoom extends DurableObject<Env> {
     return meta;
   }
 
-  async listSnapshots(limit = 30): Promise<SnapshotMeta[]> {
-    const { results } = await this.env.DB.prepare(
-      "SELECT id, name, kind, created_at AS createdAt, element_count AS elements FROM snapshots WHERE diagram_id = ? ORDER BY created_at DESC LIMIT ?",
-    )
-      .bind(this.diagramId, limit)
-      .all<SnapshotMeta>();
+  /** Newest first. Each kind has its own cap, so agent edits cannot push out a named checkpoint. */
+  async listSnapshots(): Promise<SnapshotMeta[]> {
+    const newest = this.env.DB.prepare(
+      "SELECT id, name, kind, created_at AS createdAt, element_count AS elements FROM snapshots WHERE diagram_id = ? AND kind = ? ORDER BY created_at DESC LIMIT ?",
+    );
 
-    return results;
+    const [named, auto] = await Promise.all([
+      newest.bind(this.diagramId, "named", NAMED_SNAPSHOT_LIMIT).all<SnapshotMeta>(),
+      newest.bind(this.diagramId, "auto", AUTO_SNAPSHOT_LIMIT).all<SnapshotMeta>(),
+    ]);
+
+    return [...named.results, ...auto.results].toSorted((a, b) => b.createdAt - a.createdAt);
   }
 
   async restore(snapshotId: string) {

@@ -120,8 +120,9 @@ and ownership rules.
 Use the Node version in `.node-version` and pnpm version in `package.json`.
 
 ```sh
+pnpm ci:check     # everything below, in order; CI runs this same command
 pnpm check        # TypeScript, Oxlint, Oxfmt
-pnpm test         # Vitest with fake infrastructure / local SQLite
+pnpm test         # Vitest: real SQL in local SQLite, fake R2 / KV
 pnpm build        # production build, no deployment
 pnpm test:e2e     # local browser journeys with network fixtures
 ```
@@ -178,7 +179,7 @@ To test the hosted integration in ChatGPT:
 6. Stop monitoring, then confirm no further events arrive. Also revoke the connector
    and confirm subscriptions stop after the revocation becomes visible.
 
-The automated tests cover the real OAuth provider and MCP transport with fake storage
+The automated tests cover the real OAuth provider and MCP transport with local SQLite, fake KV
 and receiver APIs. This ChatGPT test needs a deployed server, configured sign-in and
 trusted callback hostnames.
 

@@ -278,3 +278,51 @@ test("a failed interview export preserves the saved scene and reload warns about
   await expect.poll(scene).toEqual(edited);
   expect(dialogs).toEqual(["beforeunload"]);
 });
+
+const finalCloses = [
+  { reason: "Diagram deleted", message: "This diagram is no longer available." },
+  { reason: "Sign in again", message: "Your access to this diagram needs a new sign-in." },
+];
+
+for (const { reason, message } of finalCloses) {
+  test(`a "${reason}" close explains itself and stops reconnecting`, async ({
+    app,
+    screen,
+    workspace,
+  }) => {
+    await live.context().clock.install();
+    await app.open("/d/practice");
+    await expect.poll(() => workspace.connections).toBe(1);
+    // Closing right after the first sync must not lose the message to the loaded state.
+    await workspace.disconnect(1008, reason);
+    await expect(screen.getByText(message, { exact: false })).toBeVisible();
+    // Longer than partysocket's maximum backoff.
+    await live.page().clock.runFor(15_000);
+    expect(workspace.connections).toBe(1);
+  });
+}
+
+const recoverableCloses = [
+  {
+    code: 4413,
+    reason: "Diagram element limit reached",
+    status: "Diagram is full. Your latest changes are not saved.",
+  },
+  { code: 4400, reason: "Invalid canvas message", status: "Offline, reconnecting…" },
+];
+
+for (const { code, reason, status } of recoverableCloses) {
+  test(`a "${reason}" close keeps the canvas and reconnects`, async ({
+    app,
+    screen,
+    workspace,
+  }) => {
+    await app.open("/d/practice");
+    await expect.poll(() => workspace.connections).toBe(1);
+    await workspace.disconnect(code, reason);
+    await expect(screen.getByText(status, { exact: false })).toBeVisible();
+    await app.screenshot(`close-${code}`);
+    await expect(screen.getByText("no longer available", { exact: false })).toHaveCount(0);
+    await expect.poll(() => workspace.connections, { timeout: 10_000 }).toBe(2);
+  });
+}
