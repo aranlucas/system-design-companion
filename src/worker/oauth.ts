@@ -127,16 +127,11 @@ function createMcpApiHandler(handleMcp: HandleMcp): McpApiHandler {
   };
 }
 
-/** Whether this deployment can actually sign a user in. */
-export function oauthConfigured(env: Env): boolean {
-  return browserAuthConfigured(env);
-}
-
 /** The /authorize route, mounted by index.ts. */
 export async function oauthRoutes(request: Request, env: Env): Promise<Response> {
   const origin = new URL(request.url).origin;
 
-  if (!oauthConfigured(env)) {
+  if (!browserAuthConfigured(env)) {
     return notConfigured(origin);
   }
 

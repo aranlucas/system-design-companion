@@ -7,8 +7,6 @@ export const apiFailureSchema = z.looseObject({
 
 export const jsonObjectSchema = z.record(z.string(), z.json());
 
-export const stringRecordSchema = z.record(z.string(), z.string());
-
 export const createdSchema = z.looseObject({
   id: z.string(),
 
