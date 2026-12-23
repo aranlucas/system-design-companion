@@ -285,7 +285,8 @@ export function Canvas({ id }: CanvasProps) {
             ? {
                 border: false,
                 label: {
-                  label: isOffline ? "Offline, reconnecting…" : notice,
+                  // A notice is brief and can explain the disconnect, so it shows first.
+                  label: notice ?? "Offline, reconnecting…",
                   background: "var(--color-surface-low)",
                   color: "var(--text-primary-color)",
                 },

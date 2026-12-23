@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_RPC_ERROR_LENGTH } from "../shared/protocol.ts";
 import { MAX_SCENE_ELEMENTS } from "./request-limits.ts";
 
 const coordinate = z.number().min(-1_000_000).max(1_000_000);
@@ -51,7 +52,7 @@ export const socketMessageSchema = z.discriminatedUnion("type", [
       type: z.literal("rpc_result"),
       reqId: id,
       ok: z.literal(false),
-      error: z.string().max(1000),
+      error: z.string().max(MAX_RPC_ERROR_LENGTH),
     }),
   ]),
 ]);

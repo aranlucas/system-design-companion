@@ -13,7 +13,7 @@ interface MockWorkspace {
   elements: RoomUpdate[];
   remoteElements: z.infer<typeof storedElementsSchema>;
   connections: number;
-  disconnect: () => Promise<void>;
+  disconnect: (code?: number, reason?: string) => Promise<void>;
 }
 
 const roomUpdateSchema = z.object({ type: z.literal("update"), elements: storedElementsSchema });
@@ -156,7 +156,8 @@ export const test = base.extend<WorkspaceFixtures>({
       // e2e exposes Playwright through surfaceOf for facilities outside its facade.
       await live.context().routeWebSocket("**/ws/practice", (socket) => {
         workspace.connections++;
-        workspace.disconnect = () => socket.close({ code: 1012, reason: "Controlled reconnect" });
+        workspace.disconnect = (code = 1012, reason = "Controlled reconnect") =>
+          socket.close({ code, reason });
         socket.send(
           JSON.stringify({
             type: "init",

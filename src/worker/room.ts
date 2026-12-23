@@ -21,6 +21,7 @@ import type {
   MermaidParams,
   FocusViewParams,
 } from "../shared/protocol.ts";
+import { ROOM_CLOSE } from "../shared/protocol.ts";
 import { Scene, graphView, type Author, type Op } from "../shared/scene.ts";
 import { deliverDiagramEvent, type DiagramEventData } from "./events.ts";
 import { patchSnapshotName } from "./patch-name.ts";
@@ -337,7 +338,7 @@ export class DiagramRoom extends DurableObject<Env> {
 
       for (const ws of this.ctx.getWebSockets()) {
         try {
-          ws.close(1008, "Diagram deleted");
+          ws.close(ROOM_CLOSE.deleted.code, ROOM_CLOSE.deleted.reason);
         } catch {
           /* already closed */
         }
@@ -455,7 +456,7 @@ export class DiagramRoom extends DurableObject<Env> {
     }
 
     if (!tabState(ws).ownerVerified) {
-      ws.close(1008, "Sign in again");
+      ws.close(ROOM_CLOSE.signIn.code, ROOM_CLOSE.signIn.reason);
 
       return;
     }
@@ -473,7 +474,7 @@ export class DiagramRoom extends DurableObject<Env> {
     try {
       msg = socketMessageSchema.parse(JSON.parse(text));
     } catch {
-      ws.close(1008, "Invalid canvas message");
+      ws.close(ROOM_CLOSE.invalidMessage.code, ROOM_CLOSE.invalidMessage.reason);
 
       return;
     }
@@ -491,7 +492,7 @@ export class DiagramRoom extends DurableObject<Env> {
         );
 
         if (this.els.size + newIds.size > MAX_SCENE_ELEMENTS) {
-          ws.close(1008, "Diagram element limit reached");
+          ws.close(ROOM_CLOSE.elementLimit.code, ROOM_CLOSE.elementLimit.reason);
 
           return;
         }
