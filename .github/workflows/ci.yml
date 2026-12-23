@@ -31,32 +31,14 @@ jobs:
           cache: true
           require-lockfile: true
 
-      # Typecheck, type-aware lint and the Vite build all read these generated Worker
-      # types; write them once so the parallel steps never race on the file.
-      - name: Generate Worker types
-        run: pnpm cf-typegen
-
-      - parallel:
-          - name: Typecheck
-            run: pnpm typecheck
-
-          - name: Lint
-            run: pnpm lint && pnpm format:check
-
-          - name: Test
-            run: pnpm test
-
-          - name: Build
-            run: pnpm build
-
       # GitHub's Ubuntu image supplies Chromium's runtime libraries. The E2E
       # engine downloads its pinned headless shell before the first journey.
       - name: Provision Chromium on local or self-hosted runners
         if: runner.environment != 'github-hosted' || env.ACT == 'true'
         run: pnpm exec e2e-web install chromium --with-deps
 
-      - name: Test whiteboard journeys
-        run: pnpm test:e2e
+      - name: Run the full local check
+        run: pnpm ci:check
 
       - name: Upload E2E evidence
         if: always()

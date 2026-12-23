@@ -120,6 +120,7 @@ and ownership rules.
 Use the Node version in `.node-version` and pnpm version in `package.json`.
 
 ```sh
+pnpm ci:check     # everything below, in order; CI runs this same command
 pnpm check        # TypeScript, Oxlint, Oxfmt
 pnpm test         # Vitest with fake infrastructure / local SQLite
 pnpm build        # production build, no deployment
