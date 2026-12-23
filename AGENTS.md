@@ -2,7 +2,7 @@
 
 ## Prove a change works
 
-Run `pnpm ci:check` before calling a change done. CI runs the same command: typecheck, lint, format, Vitest, build, then browser journeys (about 30 s, no secrets). A fresh machine may need Chromium first; see [Checks](docs/setup.md#checks).
+Run `pnpm ci:check` before calling a change done. CI runs the same command: typecheck, lint, format, Vitest, build, then browser journeys (about 40 s, no secrets). A fresh machine may need Chromium first; see [Checks](docs/setup.md#checks).
 
 It does not cover real OAuth, model inference, hosted MCP clients, or Cloudflare's own D1, R2 and Durable Object runtime. Report those as unverified.
 
