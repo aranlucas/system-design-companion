@@ -815,7 +815,7 @@ body,
 }
 
 /* The native badge label ignores the pointer; only the download needs it. */
-.canvas-wrap .excalidraw .full-board {
+.canvas-wrap .excalidraw .unsaved-work {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -824,14 +824,14 @@ body,
   line-height: 1.3;
 }
 /* It stays up, so on desktop lift it clear of the footer buttons, as the toast is. */
-.canvas-wrap .excalidraw:not(.excalidraw--mobile) .viewport-status-frame__badge:has(.full-board) {
+.canvas-wrap .excalidraw:not(.excalidraw--mobile) .viewport-status-frame__badge:has(.unsaved-work) {
   margin-bottom: calc(var(--lg-button-size) + 1rem);
 }
-.canvas-wrap .excalidraw .full-board-notice {
+.canvas-wrap .excalidraw .unsaved-work-notice {
   flex-basis: 100%;
   text-align: center;
 }
-.canvas-wrap .excalidraw .full-board button {
+.canvas-wrap .excalidraw .unsaved-work button {
   pointer-events: auto;
   min-height: 32px;
   padding: 4px 10px;
@@ -842,10 +842,10 @@ body,
   font: inherit;
   cursor: pointer;
 }
-.canvas-wrap .excalidraw .full-board button:hover {
+.canvas-wrap .excalidraw .unsaved-work button:hover {
   background: var(--button-hover-bg);
 }
-.canvas-wrap .excalidraw .full-board button:focus-visible {
+.canvas-wrap .excalidraw .unsaved-work button:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }

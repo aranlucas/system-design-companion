@@ -12,13 +12,13 @@ import {
   MainMenu,
   Sidebar,
   WelcomeScreen,
-  serializeAsJSON,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { lazy, Suspense, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { useCanvasRoom } from "./canvas-room.tsx";
 import { apiErrorMessage } from "./api-error.ts";
+import { downloadCopy } from "./download-copy.ts";
 import { CopyRow } from "./copy-row.tsx";
 import { displayName, linkFor, remember, setDisplayName, setupCommands } from "./local.ts";
 
@@ -224,28 +224,7 @@ function useCanvasActions(
     }
   };
 
-  const downloadCopy = () => {
-    const api = apiRef.current;
-
-    if (!api) {
-      return;
-    }
-
-    const scene = serializeAsJSON(
-      api.getSceneElements(),
-      api.getAppState(),
-      api.getFiles(),
-      "local",
-    );
-
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([scene], { type: "application/json" }));
-    link.download = `${id}.excalidraw`;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  };
-
-  return { loadLibrary, open, openRename, tidy, shareLink, copy, downloadCopy };
+  return { loadLibrary, open, openRename, tidy, shareLink, copy };
 }
 
 export function Canvas({ id }: CanvasProps) {
@@ -262,17 +241,23 @@ export function Canvas({ id }: CanvasProps) {
     loaded,
     isOffline,
     isFull,
+    closed,
     heart,
     scheduleSend,
     sendPresence,
     onPointerUpdate,
   } = useCanvasRoom(id, flash);
 
-  const { loadLibrary, open, openRename, tidy, shareLink, copy, downloadCopy } = useCanvasActions(
+  const { loadLibrary, open, openRename, tidy, shareLink, copy } = useCanvasActions(
     id,
     apiRef,
     flash,
   );
+
+  // Stays while work exists only in this tab; the closed dialog can be dismissed.
+  const unsavedReason = isFull
+    ? "Diagram is full. Your latest changes are not saved."
+    : closed?.unsaved && closed.message;
 
   useEffect(() => {
     if (loaded) {
@@ -304,16 +289,16 @@ export function Canvas({ id }: CanvasProps) {
         isCollaborating={peers > 1}
         // This native badge renders on phones too; the installed mobile UI omits toasts.
         viewportStatusFrame={
-          isFull || isOffline || notice
+          unsavedReason || isOffline || notice
             ? {
                 border: false,
                 label: {
                   // A notice is brief and can explain the disconnect, so it shows first.
-                  label: isFull ? (
-                    <span className="full-board">
-                      {notice && <span className="full-board-notice">{notice}</span>}
-                      <span role="alert">Diagram is full. Your latest changes are not saved.</span>
-                      <button type="button" onClick={downloadCopy}>
+                  label: unsavedReason ? (
+                    <span className="unsaved-work">
+                      {notice && <span className="unsaved-work-notice">{notice}</span>}
+                      <span role="alert">{unsavedReason}</span>
+                      <button type="button" onClick={() => api && downloadCopy(api, id)}>
                         Download local copy
                       </button>
                     </span>

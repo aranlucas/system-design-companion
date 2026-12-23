@@ -46,7 +46,7 @@ export interface FocusViewParams {
 }
 
 export type ClientMessage =
-  // `confirm` asks for a `saved` reply. The room sends none unasked: older tabs cannot parse it.
+  // `confirm` asks for a `saved` reply once stored. None comes unasked: older tabs cannot parse it.
   | { type: "update"; elements: El[]; confirm?: true }
   | {
       type: "presence";

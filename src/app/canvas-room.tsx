@@ -26,6 +26,7 @@ import {
   type El,
   type ServerMessage,
 } from "../shared/protocol.ts";
+import { downloadCopy } from "./download-copy.ts";
 import { displayName, remember } from "./local.ts";
 import { getJson } from "./queries.ts";
 import { useCanvasFiles } from "./canvas-files.ts";
@@ -40,16 +41,16 @@ declare global {
 
 type CollaboratorUpdate = { -readonly [K in keyof Collaborator]?: Collaborator[K] };
 
+/** The room closed this tab for good. `unsaved` means some of its edits were never confirmed. */
+interface FinalClose {
+  message: string;
+  unsaved: boolean;
+}
+
 function finalCloseMessage(reason: string) {
-  return (
-    <CanvasRecovery
-      message={
-        reason === ROOM_CLOSE.signIn.reason
-          ? "Your access to this diagram needs a new sign-in. Sign in from your diagrams, then open it again."
-          : "This diagram is no longer available. Return to your diagrams."
-      }
-    />
-  );
+  return reason === ROOM_CLOSE.signIn.reason
+    ? "Your access to this diagram needs a new sign-in. Sign in from your diagrams, then open it again."
+    : "This diagram is no longer available. Return to your diagrams.";
 }
 
 interface DiagramMetadata {
@@ -61,13 +62,22 @@ const metadataSchema = z.object({ id: z.string(), name: z.string() });
 
 type ElementSignature = { version: number; versionNonce: number };
 
-function needsSend(element: ExcalidrawElement, synced: Map<string, ElementSignature>) {
+function needsSend(
+  element: ExcalidrawElement,
+  synced: Map<string, ElementSignature>,
+  maybeStored: Set<string>,
+) {
   // A click with a drawing tool leaves a zero-size element until it has a size.
   if (!element.isDeleted && isInvisiblySmallElement(element)) {
     return false;
   }
 
   const previous = synced.get(element.id);
+
+  // The room never had it, so there is nothing to delete, and a full room would refuse it as new.
+  if (!previous && element.isDeleted && !maybeStored.has(element.id)) {
+    return false;
+  }
 
   return (
     !previous ||
@@ -91,7 +101,7 @@ function isDiagramMetadata(value: unknown): value is DiagramMetadata {
 function useCanvasEditor(
   id: string,
   loaded: boolean,
-  closedReason: string | null,
+  closed: FinalClose | null,
   flash: (message: string) => void,
 ) {
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
@@ -113,9 +123,17 @@ function useCanvasEditor(
   }, [api, retryAccess, flash]);
 
   useEffect(() => {
-    if (closedReason !== null) {
+    if (closed) {
       api?.updateScene({
-        appState: { isLoading: false, errorMessage: finalCloseMessage(closedReason) },
+        appState: {
+          isLoading: false,
+          errorMessage: (
+            <CanvasRecovery
+              message={closed.message}
+              download={closed.unsaved ? () => downloadCopy(api, id) : undefined}
+            />
+          ),
+        },
       });
 
       return;
@@ -132,7 +150,7 @@ function useCanvasEditor(
         ) : null,
       },
     });
-  }, [api, loaded, closedReason, access.error, retry]);
+  }, [api, id, loaded, closed, access.error, retry]);
 
   return { api, setApi, hasAccess: access.isSuccess };
 }
@@ -142,17 +160,22 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
   const [peers, setPeers] = useState(1);
   const [loaded, setLoaded] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
-  /** Why the room closed this tab for good, or null while it may still reconnect. */
-  const [closedReason, setClosedReason] = useState<string | null>(null);
-  const { api, setApi, hasAccess } = useCanvasEditor(id, loaded, closedReason, flash);
+  /** Set once the room closes this tab for good; null while it may still reconnect. */
+  const [closed, setClosed] = useState<FinalClose | null>(null);
+  const { api, setApi, hasAccess } = useCanvasEditor(id, loaded, closed, flash);
   const synced = useRef(new Map<string, ElementSignature>()); // element id → last signature exchanged with the room
+  // Elements sent to a room that has not refused them. A dropped tab cannot tell whether they arrived.
+  const maybeStored = useRef(new Set<string>());
+  /** Updates sent on this connection that the room has not confirmed storing. */
+  const unconfirmed = useRef(0);
+  /** The room's full state has arrived on this connection, so `synced` describes it. */
+  const ready = useRef(false);
   const pendingSend = useRef<number | null>(null);
   const lastPresence = useRef("");
   const lastPointer = useRef(0);
   const offline = useRef(false);
   // The room refused this tab's edits (4413) and has not confirmed saving them since.
   const [isFull, setIsFull] = useState(false);
-  const confirmSave = useRef(false);
   const wsUrl = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws/${id}`;
   const collaborators = useRef(new Map<SocketId, Collaborator>());
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
@@ -180,6 +203,16 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
 
     apiRef.current?.updateScene({ collaborators: new Map(map) });
   }, []);
+
+  /** Edits here that the room has not confirmed: refused, still on the way, or never sent. */
+  const hasUnsaved = useCallback(
+    () =>
+      unconfirmed.current > 0 ||
+      !!apiRef.current
+        ?.getSceneElementsIncludingDeleted()
+        .some((element) => needsSend(element, synced.current, maybeStored.current)),
+    [],
+  );
 
   const send = useCallback((m: ClientMessage) => {
     if (ws.current?.readyState === WebSocket.OPEN) {
@@ -242,17 +275,19 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
       // Peers re-announce themselves on reconnect.
       collaborators.current.clear();
       api?.updateScene({ collaborators: new Map() });
-      confirmSave.current = false;
+      ready.current = false;
 
       if (event.code === FINAL_CLOSE) {
         setIsFull(false);
         setIsOffline(false);
-        setClosedReason(event.reason);
+        setClosed({ message: finalCloseMessage(event.reason), unsaved: hasUnsaved() });
 
         return;
       }
 
       if (event.code === ROOM_CLOSE.elementLimit.code) {
+        // A refusal is an answer: the next full state lists everything the room does have.
+        maybeStored.current.clear();
         setIsFull(true);
       }
 
@@ -279,6 +314,8 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
         const merged = local.length ? reconcileElements(local, remote, api.getAppState()) : remote;
 
         synced.current.clear();
+        unconfirmed.current = 0;
+        ready.current = true;
 
         for (const e of msg.elements) {
           synced.current.set(e.id, { version: e.version, versionNonce: e.versionNonce });
@@ -303,16 +340,18 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
 
         if (isFull) {
           // A reconnect alone saves nothing: wait for the room to accept the resend below.
-          confirmSave.current = merged.some((element) => needsSend(element, synced.current));
-          setIsFull(confirmSave.current);
+          setIsFull(hasUnsaved());
         }
 
         setLoaded(true);
         // Push anything drawn while offline.
         scheduleSend();
       } else if (msg.type === "saved") {
-        confirmSave.current = false;
-        setIsFull(false);
+        unconfirmed.current--;
+
+        if (isFull) {
+          setIsFull(hasUnsaved());
+        }
       } else if (msg.type === "rename") {
         setName(msg.name);
         remember({ id, name: msg.name });
@@ -411,7 +450,7 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
     pendingSend.current = null;
     const a = apiRef.current;
 
-    if (!a || ws.current?.readyState !== WebSocket.OPEN) {
+    if (!a || !ready.current || ws.current?.readyState !== WebSocket.OPEN) {
       return;
     }
 
@@ -419,18 +458,16 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
     const changed: El[] = [];
 
     for (const e of a.getSceneElementsIncludingDeleted()) {
-      if (needsSend(e, synced.current)) {
+      if (needsSend(e, synced.current, maybeStored.current)) {
         changed.push(e);
+        maybeStored.current.add(e.id);
         synced.current.set(e.id, { version: e.version, versionNonce: e.versionNonce });
       }
     }
 
     if (changed.length) {
-      send({
-        type: "update",
-        elements: changed,
-        ...(confirmSave.current && { confirm: true as const }),
-      });
+      unconfirmed.current++;
+      send({ type: "update", elements: changed, confirm: true });
     }
   };
 
@@ -439,11 +476,9 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
   };
 
   useEffect(() => {
-    // A reload discards the local scene, including edits waiting for reconnect or the send timer.
+    // A reload discards the local scene, including edits the room refused or has yet to receive.
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      const elements = apiRef.current?.getSceneElementsIncludingDeleted();
-
-      if (elements?.some((element) => needsSend(element, synced.current))) {
+      if (hasUnsaved()) {
         event.preventDefault();
       }
     };
@@ -460,7 +495,7 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
       window.removeEventListener("blur", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [sendPresence]);
+  }, [sendPresence, hasUnsaved]);
 
   const onPointerUpdate: NonNullable<ExcalidrawProps["onPointerUpdate"]> = ({
     pointer,
@@ -500,6 +535,7 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
     loaded,
     isOffline,
     isFull,
+    closed,
     heart,
     scheduleSend,
     sendPresence,

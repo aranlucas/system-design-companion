@@ -117,6 +117,8 @@ export class DiagramRoom extends DurableObject<Env> {
   /** Canvas update allowances; hibernation only happens while idle, so resetting them then is fine. */
   private roomUpdates = new TokenBucket(ROOM_UPDATE_RATE);
   private socketUpdates = new WeakMap<WebSocket, TokenBucket>();
+  /** Closed with 4413. Later frames are dropped, so the tab knows none of them was stored. */
+  private refusedSockets = new WeakSet<WebSocket>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -481,6 +483,10 @@ export class DiagramRoom extends DurableObject<Env> {
 
     switch (msg.type) {
       case "update": {
+        if (this.refusedSockets.has(ws)) {
+          return;
+        }
+
         if (!this.takeUpdateBudget(ws)) {
           ws.close(1013, "Too many canvas updates");
 
@@ -492,6 +498,7 @@ export class DiagramRoom extends DurableObject<Env> {
         );
 
         if (this.els.size + newIds.size > MAX_SCENE_ELEMENTS) {
+          this.refusedSockets.add(ws);
           ws.close(ROOM_CLOSE.elementLimit.code, ROOM_CLOSE.elementLimit.reason);
 
           return;

@@ -4,7 +4,7 @@ import { storedElementsSchema } from "../src/shared/schemas.ts";
 import { Scene, graphView } from "../src/shared/scene.ts";
 import { live } from "./web-engine.ts";
 
-interface MockWorkspace {
+export interface MockWorkspace {
   signedIn: boolean;
   failResponse: boolean;
   failModels: boolean;
@@ -13,8 +13,12 @@ interface MockWorkspace {
   elements: RoomUpdate[];
   remoteElements: z.infer<typeof storedElementsSchema>;
   connections: number;
-  /** The room refuses every update, as it does at its element limit. */
+  /** The room is at its element limit, so it refuses an update that adds an element. */
   full: boolean;
+  /** The room answers any update by asking for a new sign-in. */
+  signInExpired: boolean;
+  /** Updates are lost on the way, so the tab never hears whether they were stored. */
+  loseUpdates: boolean;
   disconnect: (code?: number, reason?: string) => Promise<void>;
 }
 
@@ -73,6 +77,8 @@ export const test = base.extend<WorkspaceFixtures>({
         remoteElements: [],
         connections: 0,
         full: false,
+        signInExpired: false,
+        loseUpdates: false,
         disconnect: () => {
           throw new Error("No canvas socket connected");
         },
@@ -179,7 +185,22 @@ export const test = base.extend<WorkspaceFixtures>({
             return;
           }
 
-          if (workspace.full) {
+          if (workspace.loseUpdates) {
+            return;
+          }
+
+          if (workspace.signInExpired) {
+            return socket.close({ code: 1008, reason: "Sign in again" });
+          }
+
+          const stored = new Set(
+            [
+              ...workspace.remoteElements,
+              ...workspace.elements.flatMap((update) => update.elements),
+            ].map((element) => element.id),
+          );
+
+          if (workspace.full && parsed.data.elements.some((element) => !stored.has(element.id))) {
             return socket.close({ code: 4413, reason: "Diagram element limit reached" });
           }
 
