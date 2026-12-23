@@ -14,7 +14,7 @@ import {
   templateInfoSchema,
   withIdSchema,
 } from "@test/helpers/response-schemas.ts";
-// Worker HTTP routes with real DiagramRooms on fake D1/R2.
+// Worker HTTP routes with real DiagramRooms and SQL on fake R2.
 import { describe, expect, it, vi } from "vitest";
 import { apiErrorMessage, type ApiFailure } from "@/app/api-error.ts";
 import worker from "@/worker/index.ts";
@@ -109,7 +109,11 @@ describe("diagrams API", () => {
   it("rejects old links for signed-out and non-owner requests", async () => {
     const env = browserEnv();
     const board = await create(env, "Private");
-    env.db.library.set(board.id, "legacy");
+    env.db.write(
+      "INSERT INTO diagram_library (diagram_id, access_key) VALUES (?, ?)",
+      board.id,
+      "legacy",
+    );
     const redirect = await call(env, req(`/d/${board.id}?k=legacy`));
     expect(redirect.status).toBe(302);
     expect(redirect.headers.get("Location")).toBe(`/d/${board.id}`);
@@ -129,7 +133,7 @@ describe("diagrams API", () => {
 
     expect(signedOut.map((response) => response.status)).toEqual(paths.map(() => 401));
 
-    env.db.owners.set(board.id, "other");
+    env.db.write("UPDATE diagram_owners SET user_id = ? WHERE diagram_id = ?", "other", board.id);
 
     const denied = await Promise.all(
       [...paths, `/d/${board.id}`].map((path) =>
@@ -143,7 +147,7 @@ describe("diagrams API", () => {
   it("lists existing and agent-created diagrams without browser history, preserving old links", async () => {
     const env = browserEnv();
     const old = await create(env, "Existing board");
-    requiredTestValue(env.db.diagrams.get(old.id)).created_at = 1;
+    env.db.write("UPDATE diagrams SET created_at = ? WHERE id = ?", 1, old.id);
     // MCP uses the same createDiagram function, without any browser registration.
     const agent = await createDiagram(env.env, "Agent board", undefined, "auth%3A1");
     await post(env, `/api/d/${old.id}/template`, { name: "Template" });
@@ -185,7 +189,7 @@ describe("diagrams API", () => {
     );
 
     for (const d of created) {
-      requiredTestValue(env.db.diagrams.get(d.id)).created_at = 100;
+      env.db.write("UPDATE diagrams SET created_at = ? WHERE id = ?", 100, d.id);
     }
 
     const expected = created
@@ -198,7 +202,7 @@ describe("diagrams API", () => {
     ) satisfies DiagramPage;
 
     expect(first.items.map((d) => d.id)).toEqual(expected.slice(0, 2));
-    expect(env.db.library.size).toBe(0); // Listing must never mint access keys.
+    expect(env.db.count("diagram_library")).toBe(0); // Listing must never mint access keys.
     await create(env, "Newer during pagination");
     const last = first.items[1];
     const removed = await call(env, req(`/api/d/${last.id}`, { method: "DELETE" }));
@@ -264,11 +268,15 @@ describe("diagrams API", () => {
 
     expect(page.items[0]).not.toHaveProperty("key");
     const libraryKey = "legacy";
-    env.db.owners.set(target.id, "other");
+    env.db.write("UPDATE diagram_owners SET user_id = ? WHERE diagram_id = ?", "other", target.id);
     expect((await call(env, req(`/api/d/${target.id}?k=wrong`, { method: "DELETE" }))).status).toBe(
       403,
     );
-    env.db.owners.set(target.id, "auth%3A1");
+    env.db.write(
+      "UPDATE diagram_owners SET user_id = ? WHERE diagram_id = ?",
+      "auth%3A1",
+      target.id,
+    );
     expect(
       (await call(env, req(`/api/d/${target.id}?k=${libraryKey}`, { method: "DELETE" }))).status,
     ).toBe(204);
@@ -308,7 +316,7 @@ describe("diagrams API", () => {
   it("rejects non-owners even with old keys with 403", async () => {
     const env = browserEnv();
     const d = await create(env, "HLD");
-    env.db.owners.delete(d.id);
+    env.db.write("DELETE FROM diagram_owners WHERE diagram_id = ?", d.id);
     const paths = [`/api/d/${d.id}`, `/api/d/${d.id}?k=wrong`, `/api/d/unknown-id`];
 
     const results = await Promise.all(
@@ -373,7 +381,7 @@ describe("diagrams API", () => {
     expect((errorBodySchema.parse(await body(res)) satisfies ErrorBody).error).toMatch(
       "Template is not available",
     );
-    expect(env.db.diagrams.size).toBe(0);
+    expect(env.db.count("diagrams")).toBe(0);
   });
 
   it("lists builtin and saved templates", async () => {
@@ -506,8 +514,8 @@ describe("request validation", () => {
     expect(failure).toMatchObject({ success: false, error: { name: "ZodError" } });
     expect(z.object({ message: z.string() }).parse(failure.error).message).toBeTypeOf("string");
     expect(apiErrorMessage(failure, "fallback")).not.toBe("fallback");
-    expect(env.db.diagrams.size).toBe(1);
-    expect(env.db.snapshots).toHaveLength(0);
+    expect(env.db.count("diagrams")).toBe(1);
+    expect(env.db.count("snapshots")).toBe(0);
   });
 
   it("rejects malformed JSON instead of treating it as an empty tidy request", async () => {
@@ -525,7 +533,7 @@ describe("request validation", () => {
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: "Malformed JSON in request body" });
-    expect(env.db.snapshots).toHaveLength(0);
+    expect(env.db.count("snapshots")).toBe(0);
   });
 
   it("keeps name defaults, trims names, and accepts JSON media types", async () => {
@@ -555,7 +563,7 @@ describe("request validation", () => {
   it("checks authorization before parsing protected request bodies", async () => {
     const env = browserEnv();
     const d = await create(env, "Validation");
-    env.db.owners.delete(d.id);
+    env.db.write("DELETE FROM diagram_owners WHERE diagram_id = ?", d.id);
     const response = await post(env, `/api/d/${d.id}/rename?k=wrong`, { name: 42 });
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: "invalid link" });
@@ -575,7 +583,7 @@ describe("routing", () => {
       `/ws/${d.id}/extra`,
     ];
 
-    env.db.owners.delete(d.id);
+    env.db.write("DELETE FROM diagram_owners WHERE diagram_id = ?", d.id);
 
     const responses = await Promise.all(
       paths.map((path) => promiseResult(() => call(env, req(`${path}?k=wrong`)))),
@@ -585,7 +593,11 @@ describe("routing", () => {
     expect(await Promise.all(responses.map((response) => response.json()))).toEqual(
       paths.map(() => ({ error: "invalid link" })),
     );
-    env.db.owners.set(d.id, "auth%3A1");
+    env.db.write(
+      "INSERT INTO diagram_owners (diagram_id, user_id) VALUES (?, ?)",
+      d.id,
+      "auth%3A1",
+    );
     const unknown = await call(env, req(`/api/d/${d.id}/unknown`));
     expect(unknown.status).toBe(404);
     expect(await unknown.json()).toEqual({ error: "not found" });

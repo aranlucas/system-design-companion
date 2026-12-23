@@ -85,7 +85,7 @@ describe("public service access boundaries", () => {
     ) satisfies Library;
 
     expect(library.items).toEqual([]);
-    expect(env.db.library.has(legacy.id)).toBe(false);
+    expect(env.db.count("diagram_library", "diagram_id = ?", legacy.id)).toBe(0);
     expect(await ownedDiagram(env.env, legacy.id, "auth%3A1")).toBeNull();
   });
 
@@ -99,8 +99,8 @@ describe("public service access boundaries", () => {
     const deleted = await request(env, `/api/diagrams/${board.id}`, token, { method: "DELETE" });
     expect(deleted.status).toBe(204);
     expect(await ownedDiagram(env.env, board.id, "auth%3A1")).toBeNull();
-    expect(env.db.diagrams.has(board.id)).toBe(false);
-    expect(env.db.snapshots.some((row) => row.diagram_id === board.id)).toBe(false);
+    expect(env.db.count("diagrams", "id = ?", board.id)).toBe(0);
+    expect(env.db.count("snapshots", "diagram_id = ?", board.id)).toBe(0);
     expect([...env.bucket.objects.keys()].some((key) => key.includes(`/${board.id}/`))).toBe(false);
     expect(env.bucket.objects.has("files/other-board/picture")).toBe(true);
     expect(await requiredTestValue(env.rooms.get(board.id)).getRaw()).toEqual([]);
@@ -130,14 +130,14 @@ describe("public service access boundaries", () => {
     expect((await listTemplates(env.env, "auth%3A2")).some((item) => item.id === template.id)).toBe(
       false,
     );
-    const before = env.db.diagrams.size;
+    const before = env.db.count("diagrams");
     await expect(createDiagram(env.env, "Stolen", template.id, "auth%3A2")).rejects.toThrow(
       "Template is not available",
     );
     await expect(
       saveAsTemplate(env.env, board.id, "Stolen", undefined, "auth%3A2"),
     ).rejects.toThrow("Only the diagram owner");
-    expect(env.db.diagrams.size).toBe(before);
+    expect(env.db.count("diagrams")).toBe(before);
   });
 
   it("rejects cross-origin cookie mutations", async () => {
@@ -155,7 +155,7 @@ describe("public service access boundaries", () => {
     });
 
     expect((await worker.fetch(crossOrigin, env.env, testCtx())).status).toBe(403);
-    expect(env.db.diagrams.size).toBe(0);
+    expect(env.db.count("diagrams")).toBe(0);
   });
 
   it("serves the exact verification token and fails closed when it is unset", async () => {
@@ -195,7 +195,7 @@ describe("bounded requests", () => {
     });
 
     expect(response.status).toBe(413);
-    expect(env.db.diagrams.size).toBe(0);
+    expect(env.db.count("diagrams")).toBe(0);
   });
 
   it("enforces per-key budgets and resets them in the next window", async () => {
@@ -209,7 +209,7 @@ describe("bounded requests", () => {
       await expect(takeBudget(env.env, "alice", 1)).rejects.toThrow("Too many requests");
       now.mockReturnValue(180_000);
       await takeBudget(env.env, "carol", 1);
-      expect(env.db.budgets.has("bob")).toBe(false);
+      expect(env.db.count("request_budgets", "key = ?", "bob")).toBe(0);
       await takeBudget(env.env, "alice", 1);
     } finally {
       now.mockRestore();

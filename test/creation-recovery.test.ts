@@ -1,4 +1,3 @@
-import { ensureSchema } from "@/worker/database.ts";
 import { promiseResult } from "@/shared/promise-result.ts";
 import { requiredTestValue } from "@test/helpers/required-test-value.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,21 +13,17 @@ import {
   ownedDiagram,
 } from "@/worker/store.ts";
 import { makeEnv } from "@test/helpers/fakes.ts";
-import { d1Adapter } from "@test/helpers/d1-adapter.ts";
-import { SQLiteD1 } from "@test/helpers/sqlite-d1.ts";
+import type { SQLiteD1 } from "@test/helpers/sqlite-d1.ts";
 
 const owner = "auth%3A1";
 
 const databases: SQLiteD1[] = [];
 
-async function setup() {
+function setup() {
   const bindings = makeEnv();
-  const db = new SQLiteD1();
-  databases.push(db);
-  bindings.env.DB = d1Adapter(db);
-  await ensureSchema(bindings.env);
+  databases.push(bindings.db);
 
-  return { ...bindings, db };
+  return bindings;
 }
 
 function image(id: string): El {
@@ -48,7 +43,7 @@ function image(id: string): El {
 }
 
 async function sourceWithImages() {
-  const bindings = await setup();
+  const bindings = setup();
   const source = await createDiagram(bindings.env, "Source", undefined, owner);
   await requiredTestValue(bindings.rooms.get(source.id)).seed([image("first"), image("second")]);
   await bindings.bucket.put(`files/${source.id}/first`, "first image");
@@ -78,7 +73,7 @@ afterEach(() => {
 
 describe("creation publication and compensation", () => {
   it("keeps the diagram private until its room and template are initialized", async () => {
-    const { env, rooms } = await setup();
+    const { env, rooms } = setup();
     const entered = gate();
     const release = gate();
     // oxlint-disable-next-line typescript/unbound-method -- invoked with the real room as this
@@ -116,7 +111,7 @@ describe("creation publication and compensation", () => {
   it.each(["init", "applyPatch"] as const)(
     "cleans a failed %s and retry publishes one board",
     async (stage) => {
-      const { env, rooms } = await setup();
+      const { env, rooms } = setup();
       vi.spyOn(DiagramRoom.prototype, stage).mockRejectedValueOnce(new Error(`${stage} failed`));
       await expect(createDiagram(env, "Retry", "builtin:web-baseline", owner)).rejects.toThrow(
         `${stage} failed`,
@@ -134,7 +129,7 @@ describe("creation publication and compensation", () => {
   it.each([false, true])(
     "rolls back metadata on owner insertion failure (template=%s)",
     async (template) => {
-      const { env, db, rooms, bucket } = await setup();
+      const { env, db, rooms, bucket } = setup();
       const source = template ? await createDiagram(env, "Source", undefined, owner) : undefined;
       db.sql.exec(`CREATE TRIGGER fail_owner BEFORE INSERT ON diagram_owners
       BEGIN SELECT RAISE(ABORT, 'owner insert failed'); END`);

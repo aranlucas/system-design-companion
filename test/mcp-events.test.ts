@@ -329,7 +329,10 @@ describe("events/subscribe", () => {
     // The endpoint was challenged before any event could be sent to it.
     expect(receiver.deliveries[0].body).toMatchObject({ type: "verification" });
 
-    const row = env.db.event_subscriptions.get(requiredTestValue(result).id);
+    const row = env.db.sql
+      .prepare("SELECT * FROM mcp_event_subscriptions WHERE id = ?")
+      .get(requiredTestValue(result).id);
+
     expect(row).toMatchObject({ user_id: "auth%3A1", event_name: "diagram.changed" });
 
     expect(JSON.stringify(row)).not.toContain("?k=");
@@ -350,7 +353,7 @@ describe("events/subscribe", () => {
     receiver.echoChallenge = false;
     const { error } = await rpc("events/subscribe", subscribeParams(d.link));
     expect(requiredTestValue(error).code).toBe(-32015);
-    expect(env.db.event_subscriptions.size).toBe(0);
+    expect(env.db.count("mcp_event_subscriptions")).toBe(0);
   });
 
   it("challenges a given principal and endpoint only once", async () => {
@@ -372,7 +375,7 @@ describe("events/subscribe", () => {
     );
 
     expect(requiredTestValue(second.result).id).toBe(requiredTestValue(first.result).id);
-    expect(env.db.event_subscriptions.size).toBe(1);
+    expect(env.db.count("mcp_event_subscriptions")).toBe(1);
   });
 
   it("rejects a secret that is not a Standard Webhooks key", async () => {
@@ -440,11 +443,11 @@ describe("events/unsubscribe", () => {
     };
 
     expect((await rpc("events/unsubscribe", params)).result).toBeDefined();
-    expect(env.db.event_subscriptions.size).toBe(0);
+    expect(env.db.count("mcp_event_subscriptions")).toBe(0);
     // Unsubscribing again changes nothing.
     expect((await rpc("events/unsubscribe", params)).result).toBeDefined();
     await changing;
-    expect(env.db.event_subscriptions.size).toBe(0);
+    expect(env.db.count("mcp_event_subscriptions")).toBe(0);
   });
 });
 
@@ -483,14 +486,14 @@ describe("delivery", () => {
       changed_count: 1,
     });
     expect(receiver.events()).toHaveLength(1);
-    env.db.owners.delete(d.id);
+    env.db.write("DELETE FROM diagram_owners WHERE diagram_id = ?", d.id);
     await deliverDiagramEvent(env.env, d.id, "diagram.changed", {
       diagram_id: d.id,
       origin: "human",
       changed_count: 1,
     });
     expect(receiver.events()).toHaveLength(1);
-    expect(env.db.event_subscriptions.size).toBe(0);
+    expect(env.db.count("mcp_event_subscriptions")).toBe(0);
   });
 
   it("delivers a human edit as a signed event", async () => {
@@ -720,16 +723,24 @@ describe("subscription validation and isolation", () => {
     };
 
     await rpc("events/unsubscribe", params, testPrincipal({ userId: "someone-else" }));
-    expect(env.db.event_subscriptions.size).toBe(2);
+    expect(env.db.count("mcp_event_subscriptions")).toBe(2);
     await rpc("events/unsubscribe", params);
-    expect(env.db.event_subscriptions.has(requiredTestValue(own.result).id)).toBe(false);
-    expect(env.db.event_subscriptions.has(requiredTestValue(other.result).id)).toBe(true);
+    expect(
+      env.db.count("mcp_event_subscriptions", "id = ?", requiredTestValue(own.result).id),
+    ).toBe(0);
+    expect(
+      env.db.count("mcp_event_subscriptions", "id = ?", requiredTestValue(other.result).id),
+    ).toBe(1);
   });
 
   it("allows unsubscribe after the diagram capability is revoked", async () => {
     const d = await newDiagram();
     await rpc("events/subscribe", subscribeParams(d.link));
-    env.db.deleted.add(d.id);
+    env.db.write(
+      "INSERT INTO deleted_diagrams (diagram_id, deleted_at) VALUES (?, ?)",
+      d.id,
+      Date.now(),
+    );
 
     const reply = await rpc("events/unsubscribe", {
       name: "diagram.changed",
@@ -738,14 +749,14 @@ describe("subscription validation and isolation", () => {
     });
 
     expect(reply.result).toBeDefined();
-    expect(env.db.event_subscriptions.size).toBe(0);
+    expect(env.db.count("mcp_event_subscriptions")).toBe(0);
   });
 
   it("rejects an oversized verification response", async () => {
     const d = await newDiagram();
     receiver.fetch.mockResolvedValue(new Response("x".repeat(4097)));
     expect((await rpc("events/subscribe", subscribeParams(d.link))).error?.code).toBe(-32015);
-    expect(env.db.event_subscriptions.size).toBe(0);
+    expect(env.db.count("mcp_event_subscriptions")).toBe(0);
   });
 });
 
@@ -762,7 +773,7 @@ describe("webhook delivery lifecycle", () => {
   it("rotates secrets with five minutes of dual signatures", async () => {
     const { d, room, ctx } = await watched("diagram.renamed");
     const replacement = `whsec_${btoa("abcdefghijklmnopqrstuvwx")}`;
-    const originalId = [...env.db.event_subscriptions.keys()][0];
+    const originalId = env.db.sql.prepare("SELECT id FROM mcp_event_subscriptions").get()?.id;
 
     const refreshed = await rpcGrant(
       "events/subscribe",
@@ -777,8 +788,7 @@ describe("webhook delivery lifecycle", () => {
     await ctx.drain();
     expect(await validSignature(receiver.events()[0], SECRET)).toBe(true);
     expect(await validSignature(receiver.events()[0], replacement)).toBe(true);
-    requiredTestValue(env.db.event_subscriptions.get(originalId)).previous_secret_until =
-      Date.now() - 1;
+    env.db.write("UPDATE mcp_event_subscriptions SET previous_secret_until = ?", Date.now() - 1);
     await room.rename("Window closed");
     await ctx.drain();
     expect(receiver.events()[1].headers["webhook-signature"].split(" ")).toHaveLength(1);
@@ -787,7 +797,7 @@ describe("webhook delivery lifecycle", () => {
 
   it("stops delivery after subscription expiry", async () => {
     const { room, ctx } = await watched("diagram.renamed");
-    [...env.db.event_subscriptions.values()][0].expires_at = Date.now() - 1;
+    env.db.write("UPDATE mcp_event_subscriptions SET expires_at = ?", Date.now() - 1);
     await room.rename("Expired");
     await ctx.drain();
     expect(receiver.events()).toHaveLength(0);
@@ -799,18 +809,22 @@ describe("webhook delivery lifecycle", () => {
     await room.rename("Disconnected");
     await ctx.drain();
     expect(receiver.events()).toHaveLength(0);
-    expect(env.db.event_subscriptions.size).toBe(0);
+    expect(env.db.count("mcp_event_subscriptions")).toBe(0);
   });
 
   it("stops delivery after the owner changes or the diagram is deleted", async () => {
     const { d, room, ctx } = await watched("diagram.renamed");
-    env.db.owners.set(d.id, "other");
+    env.db.write("UPDATE diagram_owners SET user_id = ? WHERE diagram_id = ?", "other", d.id);
     await room.rename("Revoked");
     await ctx.drain();
     expect(receiver.events()).toHaveLength(0);
-    expect(env.db.event_subscriptions.size).toBe(0);
+    expect(env.db.count("mcp_event_subscriptions")).toBe(0);
     const second = await watched("diagram.renamed");
-    env.db.deleted.add(second.d.id);
+    env.db.write(
+      "INSERT INTO deleted_diagrams (diagram_id, deleted_at) VALUES (?, ?)",
+      second.d.id,
+      Date.now(),
+    );
     await second.room.rename("Deleted");
     await second.ctx.drain();
     expect(receiver.events()).toHaveLength(0);
