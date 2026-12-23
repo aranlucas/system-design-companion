@@ -507,7 +507,12 @@ function SharePanel({ link, copy, onName }: SharePanelProps) {
       <p className="muted">Only you and agents authorized with your account can open this URL.</p>
       <div className="row">
         <code className="cmd">{link}</code>
-        <button type="button" onClick={() => void copy(link, "Link")}>
+        <button
+          type="button"
+          onClick={() => {
+            copy(link, "Link").catch(() => {});
+          }}
+        >
           Copy
         </button>
       </div>
@@ -532,7 +537,9 @@ function SharePanel({ link, copy, onName }: SharePanelProps) {
         <code className="cmd">join {link}</code>
         <button
           type="button"
-          onClick={() => void copy(`Join my system design canvas: ${link}`, "Prompt")}
+          onClick={() => {
+            copy(`Join my system design canvas: ${link}`, "Prompt").catch(() => {});
+          }}
         >
           Copy
         </button>
@@ -769,7 +776,12 @@ function VersionsPanel({ id, flash }: VersionsPanelProps) {
           <li>
             <div role="alert">
               <p>{snapshots.error.message}</p>
-              <button type="button" onClick={() => void snapshots.refetch()}>
+              <button
+                type="button"
+                onClick={() => {
+                  snapshots.refetch().catch(() => {});
+                }}
+              >
                 Retry versions
               </button>
             </div>
