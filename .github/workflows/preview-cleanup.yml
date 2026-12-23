@@ -24,7 +24,8 @@ concurrency:
 
 env:
   WORKER_NAME: system-design-companion
-  CF_VERSION: 1.0.0-beta.27
+  # Keep in step with the "cf" devDependency in package.json (test/preview-cleanup.test.ts).
+  CF_VERSION: 1.3.0
   npm_config_update_notifier: "false"
   CLOUDFLARE_ACCOUNT_ID: d93c650f72e597f96785abba389b0ce4
   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -43,8 +44,16 @@ jobs:
             echo "::warning::CLOUDFLARE_API_TOKEN is not set; skipping Preview cleanup."
             exit 0
           fi
-          npx --yes "cf@$CF_VERSION" previews delete "$BRANCH" --worker "$WORKER_NAME" --force \
-            || echo "::notice::No Preview named '$BRANCH' to delete."
+          # cf URL-encodes the name itself, so branches with a slash pass through unchanged.
+          if err=$(npx --yes "cf@$CF_VERSION" previews delete "$BRANCH" --worker "$WORKER_NAME" --force 2>&1 >/dev/null); then
+            echo "Deleted Preview '$BRANCH'."
+          elif grep '^{"error"' <<<"$err" | tail -n 1 | jq -e '.error.kind == "api" and .error.status == 404' >/dev/null 2>&1; then
+            echo "::notice::No Preview named '$BRANCH' to delete."
+          else
+            echo "$err" >&2
+            echo "::error::Could not delete Preview '$BRANCH'."
+            exit 1
+          fi
 
   prune-orphaned-previews:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -87,13 +96,22 @@ jobs:
               continue
             fi
             echo "Deleting '$name' ($reason)"
-            npx --yes "cf@$CF_VERSION" previews delete "$name" --worker "$WORKER_NAME" --force \
-              || echo "::warning::Could not delete Preview '$name'."
+            if err=$(npx --yes "cf@$CF_VERSION" previews delete "$name" --worker "$WORKER_NAME" --force 2>&1 >/dev/null); then
+              continue
+            elif grep '^{"error"' <<<"$err" | tail -n 1 | jq -e '.error.kind == "api" and .error.status == 404' >/dev/null 2>&1; then
+              echo "::notice::Preview '$name' was already gone."
+            else
+              echo "$err" >&2
+              echo "::error::Could not delete Preview '$name'."
+              failed=1
+            fi
           done <<<"$previews"
+          exit "${failed:-0}"
 
       # Deploys fail outright at the cap, so fail this scheduled run first: GitHub emails
       # on scheduled-workflow failures. The count is account-wide, not just this Worker.
       - name: Check Durable Object namespace headroom
+        if: ${{ !cancelled() }}
         env:
           WARN_AT: 80
           FAIL_AT: 90
