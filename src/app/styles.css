@@ -805,6 +805,11 @@ body,
   background: var(--color-surface-low);
 }
 
+/* Excalidraw squares every sidebar trigger on phones, for icons; ours in the top bar holds text. */
+.canvas-wrap .excalidraw.excalidraw--mobile .row > * > .sidebar-trigger {
+  width: auto;
+}
+
 /* Keep native status feedback above mobile panels and clear of the drawing toolbar. */
 .canvas-wrap .excalidraw.excalidraw--mobile .viewport-status-frame__badge-row {
   top: auto;

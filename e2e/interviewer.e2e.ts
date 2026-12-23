@@ -106,9 +106,46 @@ test("a failed model response can be retried without losing the conversation", a
   await expect(screen.getByRole("button", "Retry response")).toHaveCount(0);
 });
 
+/** Edges of an element's contents: text can be wider than the element that holds it. */
+function contentEdges(node: Element) {
+  const contents = document.createRange();
+  contents.selectNodeContents(node);
+  const { left, right } = contents.getBoundingClientRect();
+
+  return { left, right };
+}
+
+function edges(node: Element) {
+  const { left, right, top, bottom } = node.getBoundingClientRect();
+
+  return { left, right, top, bottom };
+}
+
+async function expectTopRightButtonsToFit(width: number) {
+  const page = live.page();
+  await page.setViewportSize({ width, height: 844 });
+  const interviewer = page.getByRole("button", { name: "Open interviewer" });
+  const shareButton = page.getByRole("button", { name: "Live collaboration..." });
+  // A trial click fails when another element would receive it.
+  await interviewer.click({ trial: true });
+  await shareButton.click({ trial: true });
+
+  const button = await interviewer.locator(".sidebar-trigger").evaluate(edges);
+  const label = await interviewer.getByText("Interviewer").evaluate(contentEdges);
+  const share = await shareButton.evaluate(edges);
+  expect(label.left).toBeGreaterThanOrEqual(button.left);
+  expect(label.right).toBeLessThanOrEqual(button.right);
+  // Beside each other on a phone; on a tablet the share button wraps below.
+  expect(button.right <= share.left || button.bottom <= share.top).toBe(true);
+  expect(share.right).toBeLessThanOrEqual(width);
+}
+
 test("the interviewer is usable from the mobile canvas menu", async ({ app, screen, browser }) => {
   await browser.setViewport({ width: 390, height: 844 });
   await app.open("/d/practice");
+  await expectTopRightButtonsToFit(768);
+  await expectTopRightButtonsToFit(320);
+  await expectTopRightButtonsToFit(390);
   await screen.getByRole("button", "Canvas menu").tap();
   await screen.getByRole("menuitem", "Interviewer").tap();
   await screen.getByRole("button", "Start interview").tap();
