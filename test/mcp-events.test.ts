@@ -182,16 +182,25 @@ afterEach(() => {
 
 /** Send one JSON-RPC request on the 2026-07-28 era and return its result or error. */
 async function rpc(method: string, params: Record<string, JsonInput>, principal = testPrincipal()) {
+  const headers = new Headers({
+    "content-type": "application/json",
+    accept: "application/json",
+    // The modern era cross-checks these against the body's envelope.
+    "mcp-protocol-version": PROTOCOL_VERSION,
+    "mcp-method": method,
+  });
+
+  // SEP-3415 routes events/* by name, so conforming clients mirror params.name in Mcp-Name.
+  const requestName = z.string().safeParse(params.name);
+
+  if (requestName.success) {
+    headers.set("mcp-name", requestName.data);
+  }
+
   const response = await handleMcp(
     new Request("https://design.example/mcp", {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json",
-        // The modern era cross-checks these against the body's envelope.
-        "mcp-protocol-version": PROTOCOL_VERSION,
-        "mcp-method": method,
-      },
+      headers,
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 1,

@@ -82,7 +82,12 @@ export function Home() {
       {session.error && (
         <div role="alert" className="notice error">
           <p>Could not check your sign-in. {session.error.message}</p>
-          <button type="button" onClick={() => void session.refetch()}>
+          <button
+            type="button"
+            onClick={() => {
+              session.refetch().catch(() => {});
+            }}
+          >
             Retry sign-in check
           </button>
         </div>
@@ -253,7 +258,12 @@ function NewDiagram() {
       {templatesQuery.error && (
         <div role="alert" className="notice error">
           <p>Starting points could not be loaded. You can still create a blank canvas.</p>
-          <button type="button" onClick={() => void templatesQuery.refetch()}>
+          <button
+            type="button"
+            onClick={() => {
+              templatesQuery.refetch().catch(() => {});
+            }}
+          >
             Retry starting points
           </button>
         </div>
@@ -358,7 +368,12 @@ function DiagramLibrary() {
       {diagrams.error && (
         <div role="alert" className="notice error">
           <p>{diagrams.error.message}</p>
-          <button type="button" onClick={() => void diagrams.refetch()}>
+          <button
+            type="button"
+            onClick={() => {
+              diagrams.refetch().catch(() => {});
+            }}
+          >
             Retry diagrams
           </button>
         </div>
@@ -423,7 +438,9 @@ function DiagramLibrary() {
         <button
           type="button"
           disabled={diagrams.isFetching}
-          onClick={() => void diagrams.fetchNextPage()}
+          onClick={() => {
+            diagrams.fetchNextPage().catch(() => {});
+          }}
         >
           {diagrams.isFetchingNextPage ? "Loading…" : "Load more diagrams"}
         </button>
