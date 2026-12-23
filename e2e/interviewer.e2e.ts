@@ -281,6 +281,22 @@ test("a failed interview export preserves the saved scene and reload warns about
   expect(dialogs).toEqual(["beforeunload"]);
 });
 
+/** Dismisses the closed dialog and tries to draw; returns how many elements the canvas gained. */
+async function drawAfterDismissing() {
+  const page = live.page();
+  const count = () => page.evaluate(() => window.excalidrawAPI?.getSceneElements().length ?? 0);
+  const before = await count();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => page.getByRole("dialog").count()).toBe(0);
+  await page.keyboard.press("r");
+  await page.mouse.move(600, 450);
+  await page.mouse.down();
+  await page.mouse.move(750, 550);
+  await page.mouse.up();
+
+  return (await count()) - before;
+}
+
 const finalCloses = [
   { reason: "Diagram deleted", message: "This diagram is no longer available." },
   { reason: "Sign in again", message: "Your access to this diagram needs a new sign-in." },
@@ -303,8 +319,22 @@ for (const { reason, message } of finalCloses) {
     expect(workspace.connections).toBe(1);
     // Nothing is unsaved, so there is nothing to offer.
     await expect(screen.getByRole("button", "Download local copy")).toHaveCount(0);
+    // Nothing drawn now could be saved, so the canvas takes no more edits.
+    expect(await drawAfterDismissing()).toBe(0);
   });
 }
+
+test("an open board keeps Excalidraw's own view mode", async ({ app, screen }) => {
+  await app.open("/d/practice");
+  // Shown once the board has loaded; the first sync closes an open menu.
+  await expect(screen.getByText("Sketch your system", { exact: false })).toBeVisible();
+  const page = live.page();
+  await page.mouse.click(1000, 600, { button: "right" });
+  await page.getByRole("button", { name: "View mode" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.excalidrawAPI?.getAppState().viewModeEnabled))
+    .toBe(true);
+});
 
 const recoverableCloses = [
   {
@@ -607,6 +637,7 @@ const closedWithUnsavedWork = [
 for (const { reason, message, close } of closedWithUnsavedWork) {
   test(`a "${reason}" close keeps unsaved work downloadable`, async ({
     app,
+    browser,
     screen,
     workspace,
   }) => {
@@ -619,17 +650,46 @@ for (const { reason, message, close } of closedWithUnsavedWork) {
     const dialog = page().getByRole("dialog");
     await expect.poll(() => dialog.innerText()).toContain(message);
     await app.screenshot("closed-dialog");
-    const pending = page().waitForEvent("download");
-    await dialog.getByRole("button", { name: "Download local copy" }).click();
-    const file = await pending;
-    const copy = savedFileSchema.parse(JSON.parse(await readFile(await file.path(), "utf8")));
-    expect(copy.elements).toEqual([expect.objectContaining({ type: "rectangle" })]);
+
+    const downloaded = async (button: ReturnType<typeof dialog.getByRole>) => {
+      const pending = page().waitForEvent("download");
+      await button.click();
+      const path = await (await pending).path();
+
+      return savedFileSchema.parse(JSON.parse(await readFile(path, "utf8"))).elements;
+    };
+
+    const rectangle = [expect.objectContaining({ type: "rectangle" })];
+    const name = "Download local copy";
+    expect(await downloaded(dialog.getByRole("button", { name }))).toEqual(rectangle);
 
     // Dismissing the dialog must not take the only copy of the work with it.
-    await page().keyboard.press("Escape");
-    await expect.poll(() => dialog.count()).toBe(0);
+    expect(await drawAfterDismissing()).toBe(0);
     await expect(screen.getByText(message, { exact: false })).toBeVisible();
-    await expect(screen.getByRole("button", "Download local copy")).toBeVisible();
+    await expect(screen.getByRole("button", name)).toBeVisible();
     await app.screenshot("closed-badge");
+
+    // On a phone the reason wraps: it stays on screen and clear of the button, which still works.
+    await browser.setViewport({ width: 390, height: 844 });
+    await page().clock.runFor(500);
+    await app.screenshot("closed-badge-phone");
+    // Excalidraw's phone button for leaving view mode would do nothing here.
+    expect(await page().locator(".disable-view-mode").isVisible()).toBe(false);
+    const badgeButton = page().getByRole("button", { name });
+    const reasonBox = await page().getByText(message).boundingBox();
+    const buttonBox = await badgeButton.boundingBox();
+
+    if (!reasonBox || !buttonBox) {
+      throw new Error("The closed badge is not on screen");
+    }
+
+    for (const box of [reasonBox, buttonBox]) {
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+      expect(box.y + box.height).toBeLessThanOrEqual(844);
+    }
+
+    expect(reasonBox.y + reasonBox.height).toBeLessThanOrEqual(buttonBox.y);
+    expect(await downloaded(badgeButton)).toEqual(rectangle);
   });
 }

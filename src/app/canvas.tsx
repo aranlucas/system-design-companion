@@ -266,7 +266,7 @@ export function Canvas({ id }: CanvasProps) {
   }, [loaded, name]);
 
   return (
-    <div className="canvas-wrap" ref={labelCanvasMenu}>
+    <div className={closed ? "canvas-wrap closed" : "canvas-wrap"} ref={labelCanvasMenu}>
       {heart && (
         <output
           key={heart.startedAt}
@@ -287,6 +287,9 @@ export function Canvas({ id }: CanvasProps) {
         name={name}
         initialData={{ appState: { isLoading: true } }}
         isCollaborating={peers > 1}
+        // The room will not take another edit from this tab, so do not let one be drawn.
+        // Unset otherwise: any value, even false, disables Excalidraw's own view mode toggle.
+        viewModeEnabled={closed ? true : undefined}
         // This native badge renders on phones too; the installed mobile UI omits toasts.
         viewportStatusFrame={
           unsavedReason || isOffline || notice

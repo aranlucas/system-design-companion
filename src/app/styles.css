@@ -814,6 +814,11 @@ body,
   max-width: calc(100% - 32px);
 }
 
+/* Its button cannot leave view mode once the room has closed the board for good. */
+.canvas-wrap.closed .excalidraw .disable-view-mode {
+  display: none;
+}
+
 /* The native badge label ignores the pointer; only the download needs it. */
 .canvas-wrap .excalidraw .unsaved-work {
   display: flex;
