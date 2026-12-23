@@ -20,7 +20,11 @@ const element = z.looseObject({
 });
 
 export const socketMessageSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("update"), elements: z.array(element).max(MAX_SCENE_ELEMENTS) }),
+  z.object({
+    type: z.literal("update"),
+    elements: z.array(element).max(MAX_SCENE_ELEMENTS),
+    confirm: z.literal(true).optional(),
+  }),
   z.object({
     type: z.literal("presence"),
     selection: z.array(id).max(MAX_SCENE_ELEMENTS),

@@ -13,10 +13,16 @@ interface MockWorkspace {
   elements: RoomUpdate[];
   remoteElements: z.infer<typeof storedElementsSchema>;
   connections: number;
+  /** The room refuses every update, as it does at its element limit. */
+  full: boolean;
   disconnect: (code?: number, reason?: string) => Promise<void>;
 }
 
-const roomUpdateSchema = z.object({ type: z.literal("update"), elements: storedElementsSchema });
+const roomUpdateSchema = z.object({
+  type: z.literal("update"),
+  elements: storedElementsSchema,
+  confirm: z.literal(true).optional(),
+});
 
 type RoomUpdate = z.infer<typeof roomUpdateSchema>;
 
@@ -66,6 +72,7 @@ export const test = base.extend<WorkspaceFixtures>({
         elements: [],
         remoteElements: [],
         connections: 0,
+        full: false,
         disconnect: () => {
           throw new Error("No canvas socket connected");
         },
@@ -168,8 +175,18 @@ export const test = base.extend<WorkspaceFixtures>({
         socket.onMessage((message) => {
           const parsed = roomUpdateSchema.safeParse(JSON.parse(String(message)));
 
-          if (parsed.success) {
-            workspace.elements.push(parsed.data);
+          if (!parsed.success) {
+            return;
+          }
+
+          if (workspace.full) {
+            return socket.close({ code: 4413, reason: "Diagram element limit reached" });
+          }
+
+          workspace.elements.push(parsed.data);
+
+          if (parsed.data.confirm) {
+            socket.send(JSON.stringify({ type: "saved" }));
           }
         });
       });

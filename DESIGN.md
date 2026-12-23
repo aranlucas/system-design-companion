@@ -28,4 +28,6 @@ paired with text for connection state.
 
 Use native canvas recovery dialogs and the viewport status label. The installed
 mobile interface omits desktop toasts, so important feedback must also reach the
-status label. Offline status takes priority over transient action notices.
+status label. Transient notices show ahead of offline status, because they can explain
+the disconnect. A full board keeps its message and download action until the room
+confirms the changes are saved.

@@ -150,6 +150,9 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
   const lastPresence = useRef("");
   const lastPointer = useRef(0);
   const offline = useRef(false);
+  // The room refused this tab's edits (4413) and has not confirmed saving them since.
+  const [isFull, setIsFull] = useState(false);
+  const confirmSave = useRef(false);
   const wsUrl = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws/${id}`;
   const collaborators = useRef(new Map<SocketId, Collaborator>());
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
@@ -239,8 +242,10 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
       // Peers re-announce themselves on reconnect.
       collaborators.current.clear();
       api?.updateScene({ collaborators: new Map() });
+      confirmSave.current = false;
 
       if (event.code === FINAL_CLOSE) {
+        setIsFull(false);
         setIsOffline(false);
         setClosedReason(event.reason);
 
@@ -248,7 +253,7 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
       }
 
       if (event.code === ROOM_CLOSE.elementLimit.code) {
-        flash("Diagram is full. Your latest changes are not saved.");
+        setIsFull(true);
       }
 
       if (offline.current) {
@@ -296,9 +301,18 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
           });
         }
 
+        if (isFull) {
+          // A reconnect alone saves nothing: wait for the room to accept the resend below.
+          confirmSave.current = merged.some((element) => needsSend(element, synced.current));
+          setIsFull(confirmSave.current);
+        }
+
         setLoaded(true);
         // Push anything drawn while offline.
         scheduleSend();
+      } else if (msg.type === "saved") {
+        confirmSave.current = false;
+        setIsFull(false);
       } else if (msg.type === "rename") {
         setName(msg.name);
         remember({ id, name: msg.name });
@@ -412,7 +426,11 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
     }
 
     if (changed.length) {
-      send({ type: "update", elements: changed });
+      send({
+        type: "update",
+        elements: changed,
+        ...(confirmSave.current && { confirm: true as const }),
+      });
     }
   };
 
@@ -481,6 +499,7 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
     peers,
     loaded,
     isOffline,
+    isFull,
     heart,
     scheduleSend,
     sendPresence,

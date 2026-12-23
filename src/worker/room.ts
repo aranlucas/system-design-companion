@@ -523,6 +523,16 @@ export class DiagramRoom extends DurableObject<Env> {
           });
         }
 
+        if (msg.confirm) {
+          const saved: ServerMessage = { type: "saved" };
+
+          try {
+            ws.send(JSON.stringify(saved));
+          } catch {
+            /* socket closing */
+          }
+        }
+
         break;
       }
 

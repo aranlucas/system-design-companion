@@ -814,6 +814,42 @@ body,
   max-width: calc(100% - 32px);
 }
 
+/* The native badge label ignores the pointer; only the download needs it. */
+.canvas-wrap .excalidraw .full-board {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 8px;
+  line-height: 1.3;
+}
+/* It stays up, so on desktop lift it clear of the footer buttons, as the toast is. */
+.canvas-wrap .excalidraw:not(.excalidraw--mobile) .viewport-status-frame__badge:has(.full-board) {
+  margin-bottom: calc(var(--lg-button-size) + 1rem);
+}
+.canvas-wrap .excalidraw .full-board-notice {
+  flex-basis: 100%;
+  text-align: center;
+}
+.canvas-wrap .excalidraw .full-board button {
+  pointer-events: auto;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-primary);
+  border-radius: 6px;
+  background: var(--island-bg-color);
+  color: var(--text-primary-color);
+  font: inherit;
+  cursor: pointer;
+}
+.canvas-wrap .excalidraw .full-board button:hover {
+  background: var(--button-hover-bg);
+}
+.canvas-wrap .excalidraw .full-board button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 /* The native sidebar supplies docking, mobile layout and theme inheritance. */
 .excalidraw .interviewer-panel {
   overflow-y: auto;
