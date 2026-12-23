@@ -23,6 +23,9 @@ let subject = "candidate-subject";
 
 let workspace = "test-account";
 
+// Read once per test: tokens issued a second apart must still compare equal.
+let tokenExpiry = 0;
+
 let upstream: ReturnType<typeof vi.fn<typeof fetch>>;
 
 const shared = sessionCookie();
@@ -49,7 +52,7 @@ function token() {
   const payload = {
     iss: "https://auth.openai.com",
     sub: subject,
-    exp: Math.floor(Date.now() / 1000) + 3600,
+    exp: tokenExpiry,
     email: "candidate@example.com",
     "https://api.openai.com/auth": {
       chatgpt_account_id: workspace,
@@ -63,6 +66,7 @@ function token() {
 beforeEach(() => {
   subject = "candidate-subject";
   workspace = "test-account";
+  tokenExpiry = Math.floor(Date.now() / 1000) + 3600;
   database = new SQLiteD1();
   env = browserEnv(database);
 
