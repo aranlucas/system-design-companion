@@ -50,7 +50,6 @@
     }
   ],
   "ignorePatterns": [
-    "worker-configuration.d.ts",
     "public/mcp-view.html",
     ".agent/**",
     ".agents/**",

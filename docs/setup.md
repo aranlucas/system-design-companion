@@ -30,27 +30,28 @@ certificate. Linked Git worktrees get a branch prefix, such as
 ## Deploy (Cloudflare)
 
 Resource administration and deployment use the pinned `cf` CLI. The checked-in resource IDs
-belong to the existing deployment; provision your own resources and update both
-configuration files before deploying a separate instance.
+belong to the existing deployment; provision your own resources and update
+`cloudflare.config.ts` before deploying a separate instance.
 
 ```sh
-pnpm exec cf d1 create --name system-design-companion   # paste the ID into cloudflare.config.ts and the compatibility wrangler.jsonc if not auto-provisioned
+pnpm exec cf d1 create --name system-design-companion   # paste the ID into cloudflare.config.ts if not auto-provisioned
 pnpm exec cf r2 buckets create --name system-design-companion
-pnpm exec cf kv namespaces create --title system-design-companion-oauth  # update OAUTH_KV in both files
+pnpm exec cf kv namespaces create --title system-design-companion-oauth  # update OAUTH_KV in cloudflare.config.ts
 pnpm run deploy
 ```
 
 Then `claude mcp add --transport http system-design https://<your-worker>.workers.dev/mcp`
 (or `codex mcp add system-design --url …/mcp`).
 
-Git-connected Workers Builds deploy `main` and build a Preview for every other branch.
-Previews get their own Durable Object storage automatically but need separate D1 and R2
-resources, set in the `ctx.isPreview` branch of `cloudflare.config.ts` (and the compatibility `wrangler.jsonc`):
+Git-connected Workers Builds deploy `main` with `pnpm run deploy --no-provision` and build a
+Preview for every other branch with `pnpm run deploy:preview`, with no separate build command.
+Previews get their own Durable Object storage automatically but need separate D1, R2 and KV
+resources, set in the `ctx.isPreview` branch of `cloudflare.config.ts`:
 
 ```sh
-pnpm exec cf d1 create --name system-design-companion-preview        # update the preview D1 ID in both configuration files
+pnpm exec cf d1 create --name system-design-companion-preview        # update the preview D1 ID in cloudflare.config.ts
 pnpm exec cf r2 buckets create --name system-design-companion-preview
-pnpm exec cf kv namespaces create --title system-design-companion-preview-oauth  # update preview OAUTH_KV in both files
+pnpm exec cf kv namespaces create --title system-design-companion-preview-oauth  # update preview OAUTH_KV in cloudflare.config.ts
 ```
 
 ## Sign-in for browser and agents
@@ -229,7 +230,7 @@ conversation error. The interviewer observes the design; it does not edit it.
 For OpenAI domain verification, configure `OPENAI_APPS_CHALLENGE` with the exact
 portal token. `/.well-known/openai-apps-challenge` serves that token as plain text;
 it returns 404 when unset. The path must reach the Worker before SPA fallback
-(see `src/worker/oauth-paths.ts` and both Cloudflare configs).
+(see `src/worker/oauth-paths.ts`, used by `cloudflare.config.ts`).
 
 [Publishing acceptance](openai-plugin-readiness.md) records outstanding release
 decisions and host review scenarios; it is not a live deployment assessment.

@@ -1,7 +1,7 @@
-// Worker secrets, declared here because `wrangler types` only emits bindings.
+// Worker secrets, declared here because `cf workers types` only emits bindings.
 //
 // This is a global script, not a module, so its interface merges with the Env
-// that wrangler types generates in worker-configuration.d.ts.
+// that `cf workers types` generates in .cloudflare/types/index.d.ts.
 interface Env {
   /** Stable SDK secret for signing ChatGPT cookies and encrypting plan tokens at rest. */
   LWC_SECRET?: string;

@@ -31,6 +31,11 @@ jobs:
           cache: true
           require-lockfile: true
 
+      # Typecheck, type-aware lint and the Vite build all read these generated Worker
+      # types; write them once so the parallel steps never race on the file.
+      - name: Generate Worker types
+        run: pnpm cf-typegen
+
       - parallel:
           - name: Typecheck
             run: pnpm typecheck
