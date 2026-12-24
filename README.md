@@ -27,7 +27,9 @@ codex mcp add system-design --url https://system-design-companion.localhost/mcp
 
 ## Configuration
 
-Set these as Worker secrets per environment, or in the ignored `.dev.vars` locally:
+Locally, `pnpm dev` gets these from Infisical through [`.env.schema`](.env.schema), using a login in the maintainer's macOS Keychain. Without that login, set `NO_INFISICAL=true` and supply the values you need. Delete any old `.dev.vars`: it replaces these values.
+
+Set these as Worker secrets per environment:
 
 - `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`: a confidential client from [Auth](https://auth.aranlucas.workers.dev/account/operator) using authorization code, `client_secret_basic`, PKCE S256 and scopes `openid profile email`. Register only the exact callback, `<HTTPS origin>/api/auth/callback/sidequest`. Localhost, HTTP and wildcards are not allowed, so local sign-in needs an HTTPS tunnel.
 - `BETTER_AUTH_SECRET`: `openssl rand -base64 32`. Keep it stable and never copy the central Auth secret.

@@ -17,6 +17,23 @@ const RUN_WORKER_FIRST = [
 
 const COMPATIBILITY_FLAGS = ["nodejs_compat", "global_fetch_strictly_public"];
 
+// The Vite plugin passes only declared secrets to the local Worker. They are declared for the dev
+// server alone, so builds and deploys are unchanged. The values come from .env.schema.
+function devSecrets(mode: string | undefined) {
+  if (mode !== "development") {
+    return {};
+  }
+
+  return {
+    BETTER_AUTH_SECRET: bindings.secret(),
+    LWC_SECRET: bindings.secret(),
+    AUTH_CLIENT_ID: bindings.secret(),
+    AUTH_CLIENT_SECRET: bindings.secret(),
+    MCP_EVENT_CALLBACK_HOSTS: bindings.secret(),
+    OPENAI_APPS_CHALLENGE: bindings.secret(),
+  };
+}
+
 // Durable Object history: DiagramRoom was provisioned as a SQLite class; keep it declared.
 const worker = {
   name: "system-design-companion",
@@ -59,6 +76,7 @@ export default defineConfig((ctx) => {
         // Passing the Worker definition, not just its name, types env.ROOM as DiagramRoom.
         ROOM: bindings.durableObject({ worker, exportName: "DiagramRoom" }),
         ASSETS: bindings.assets(),
+        ...devSecrets(ctx.mode),
       },
     },
   };

@@ -2,6 +2,7 @@ node_modules
 dist
 .wrangler
 .dev.vars
+.env.local
 public/mcp-view.html
 
 # Cloudflare CLI build output and generated types
