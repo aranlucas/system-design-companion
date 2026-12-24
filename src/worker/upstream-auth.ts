@@ -48,7 +48,9 @@ export function upstream(env: Env) {
 
           const response = await fetch(`${AUTH_ISSUER}/oauth2/userinfo`, {
             headers: { Authorization: `Bearer ${tokens.accessToken}` },
-            redirect: "error",
+            // Never send the token on to a redirect; the 3xx fails the check below.
+            // workerd rejects redirect: "error".
+            redirect: "manual",
             signal: AbortSignal.timeout(10000),
           });
 

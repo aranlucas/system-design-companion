@@ -122,7 +122,7 @@ Use the Node version in `.node-version` and pnpm version in `package.json`.
 ```sh
 pnpm ci:check     # everything below, in order; CI runs this same command
 pnpm check        # TypeScript, Oxlint, Oxfmt
-pnpm test         # Vitest: real SQL in local SQLite, fake R2 / KV
+pnpm test         # Vitest: real SQL in local SQLite, fake R2 / KV; outbound calls in workerd
 pnpm build        # production build, no deployment
 pnpm test:e2e     # local browser journeys with network fixtures
 ```
