@@ -2,69 +2,43 @@
   <img src="public/icons/system-design-128.png" alt="" width="96" height="96" />
 </p>
 
-<h1 align="center">System Design Companion</h1>
+# System Design Companion
 
-<p align="center">
-  Draw the system. Explain the trade-offs. Let your AI agent keep up.
-</p>
+You, your interviewer and an MCP agent (Claude Code or Codex) work on the same Excalidraw canvas in real time. The agent sees the diagram as components and connections, not pixels.
 
-<p align="center">
-  <a href="https://github.com/aranlucas/system-design-companion/actions/workflows/ci.yml"><img src="https://github.com/aranlucas/system-design-companion/actions/workflows/ci.yml/badge.svg" alt="Checks" /></a>
-</p>
+## Run locally
 
-<p align="center">
-  <a href="#a-session">A session</a> ·
-  <a href="docs/setup.md">Set up</a> ·
-  <a href="docs/design.md">Design</a>
-</p>
+Use the Node version in `.node-version` and the pnpm version in `package.json`.
 
-You, your interviewer and Claude Code (or Codex) work on the same Excalidraw canvas in
-real time. The agent sees the diagram as components and connections, not pixels. It can
-add to it, rearrange it, point at parts of it and review it, while everyone watches the
-changes land.
+```sh
+pnpm install
+pnpm dev          # https://system-design-companion.localhost
+pnpm ci:check     # everything CI runs
+```
 
-> **Try the interview moment:** say “add a cache in front of the database,” then
-> point at the write path and ask “what breaks at 10× traffic?” The canvas and
-> the conversation move together.
+`pnpm dev` runs through [Portless](https://github.com/vercel-labs/portless); its first run may ask for `sudo` to bind port 443 and trust a local certificate. Node MCP clients started outside Portless may need `NODE_EXTRA_CA_CERTS=~/.portless/ca.pem`. The browser tests need Chromium: `pnpm exec e2e-web install chromium --with-deps`.
 
-Public share links no longer grant access. Sign in through [Auth](https://auth.aranlucas.workers.dev/)
-as the diagram owner. Old bookmarks take you through sign-in and discard the key.
-An MCP agent must use the same owner's account and have the required scopes.
-Anyone who previously used a link needs an account from the operator. See
-[setup](docs/setup.md) for provisioning and legacy ownership.
+Connect an agent, then tell it "join <diagram URL>" and approve the browser sign-in:
 
-## A session
+```sh
+claude mcp add --transport http system-design https://system-design-companion.localhost/mcp
+codex mcp add system-design --url https://system-design-companion.localhost/mcp
+```
 
-1. Create a diagram, blank or from a template, and copy its private URL.
-2. Tell your MCP agent “join” and paste the link. Approve its browser sign-in and consent
-   request on first connection.
-3. Draw together. Select a component to give “this” a precise meaning, then ask the agent
-   to add a cache, explain a trade-off, or review the design.
-4. Use **Versions** to restore an agent edit or save a named checkpoint. Save reusable
-   layouts as private templates.
+## Configuration
 
-The canvas includes a component library, frames, **Tidy** for local cleanup, and
-opt-in graph layout. Agents can import Mermaid, point at components, and take
-screenshots; those three actions require an open canvas tab. Supporting MCP Apps
-hosts can show an inline diagram preview.
+Set these as Worker secrets per environment, or in the ignored `.dev.vars` locally:
 
-For solo practice, open **Interviewer**, connect your ChatGPT account, and select
-**Start interview**. It observes drawing changes and asks questions in the sidebar.
-Closing the sidebar pauses automatic requests; the conversation resets on reload.
-See [interviewer setup and limits](docs/setup.md#sidebar-interviewer).
+- `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`: a confidential client from [Auth](https://auth.aranlucas.workers.dev/account/operator) using authorization code, `client_secret_basic`, PKCE S256 and scopes `openid profile email`. Register only the exact callback, `<HTTPS origin>/api/auth/callback/sidequest`. Localhost, HTTP and wildcards are not allowed, so local sign-in needs an HTTPS tunnel.
+- `BETTER_AUTH_SECRET`: `openssl rand -base64 32`. Keep it stable and never copy the central Auth secret.
+- `LWC_SECRET`: stable random value for the ChatGPT interviewer. Changing it disconnects existing ChatGPT sessions.
+- `MCP_EVENT_CALLBACK_HOSTS`: exact, comma-separated webhook hostnames run by operators you trust. Do not allow wildcards or user-controlled domains. Empty rejects all event subscriptions.
+- `OPENAI_APPS_CHALLENGE`: optional OpenAI domain-verification token.
 
-## Set up and contribute
+## Deploy (Cloudflare)
 
-[Setup](docs/setup.md) covers local development, Cloudflare resources, sign-in,
-MCP clients, and checks. [Architecture and contracts](docs/design.md) explains
-collaboration, persistence, security, and recovery. [Product priorities](ROADMAP.md)
-records the proposed practice-session releases and acceptance criteria.
+The checked-in resource IDs belong to the existing deployment. For your own, create D1, R2 and KV resources with `pnpm exec cf`, update `cloudflare.config.ts` (previews need separate ones, in its `ctx.isPreview` branch), and apply `migrations/0001_better_auth.sql` once to each D1 database before enabling the Worker. Then run `pnpm run deploy`.
 
-Owners can permanently delete a board,
-including its uploaded files and versions; independently saved template copies
-remain separate. Unowned legacy boards remain inaccessible until the operator verifies and assigns ownership.
+## Access
 
-Agents can subscribe to board changes through signed webhooks. Delivery is
-best-effort with no replay; see [event setup](docs/setup.md#mcp-events) before
-using this for monitoring. Interactive browser sign-in is required to authorize
-MCP clients.
+Each board has one owner, and public share links no longer grant access. Unowned legacy boards stay inaccessible until the operator verifies the owner independently and assigns them in `diagram_owners`. Never use an old URL as proof of ownership. Webhook events are best-effort with no replay.
