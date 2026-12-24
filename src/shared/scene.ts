@@ -21,6 +21,7 @@ import {
   type RouteOptions,
 } from "./route-orthogonal.ts";
 import { solveLayout } from "./solve-layout.ts";
+import { INDEXED_FIELDS, SceneIndex } from "./scene-index.ts";
 
 export type Author = "agent" | "human" | "template";
 
@@ -467,6 +468,8 @@ const roundBindingCoordinate = (v: number) => Math.round(v * 1e4) / 1e4;
 export class Scene {
   els: Map<string, El>;
   private changed = new Set<string>();
+  /** Built on first use; dropped when an indexed field changes. */
+  private indexed: SceneIndex | null = null;
   private groupMembership = new WeakMap<El, Set<string>>();
   private refs = new Map<string, string>();
   private lastPlaced: string | null = null;
@@ -485,12 +488,13 @@ export class Scene {
 
   // ---------- basics ----------
 
+  private get lookup(): SceneIndex {
+    return (this.indexed ??= new SceneIndex(this.els.values()));
+  }
+
+  /** Live elements in z-order, as a copy: callers add and delete elements while iterating. */
   live(): El[] {
-    return [...this.els.values()]
-      .filter((e) => !e.isDeleted)
-      .toSorted((a, b) =>
-        (a.index ?? "") < (b.index ?? "") ? -1 : (a.index ?? "") > (b.index ?? "") ? 1 : 0,
-      );
+    return [...this.lookup.live];
   }
 
   changedElements(): El[] {
@@ -565,6 +569,13 @@ export class Scene {
 
   private add(el: El): El {
     el.index = generateKeyBetween(this.maxIndex(), null);
+
+    if (this.els.has(el.id) || el.isDeleted) {
+      this.indexed = null;
+    } else {
+      this.indexed?.append(el);
+    }
+
     this.els.set(el.id, el);
     this.changed.add(el.id);
 
@@ -583,6 +594,13 @@ export class Scene {
 
     if (!patch || "groupIds" in patch) {
       this.groupMembership.delete(el);
+    }
+
+    if (
+      !patch ||
+      INDEXED_FIELDS.some((k) => k in patch && JSON.stringify(el[k]) !== JSON.stringify(patch[k]))
+    ) {
+      this.indexed = null;
     }
 
     Object.assign(el, patch);
@@ -655,12 +673,7 @@ export class Scene {
     if (elementAttribute(container, "customData")?.icon) {
       const group = elementAttribute(container, "groupIds")?.at(-1);
 
-      const caption =
-        group &&
-        this.live().find(
-          (el) =>
-            elementAttribute(el, "customData")?.componentLabel && this.groupsOf(el).has(group),
-        );
+      const caption = group && this.lookup.captionIn(group);
 
       if (caption) {
         return caption;
@@ -674,17 +687,7 @@ export class Scene {
       return t;
     }
 
-    for (const e of this.els.values()) {
-      if (
-        !e.isDeleted &&
-        e.type === "text" &&
-        elementAttribute(e, "containerId") === container.id
-      ) {
-        return e;
-      }
-    }
-
-    return undefined;
+    return this.lookup.labelIn(container.id);
   }
 
   labelOf(e: El): string {
@@ -743,14 +746,9 @@ export class Scene {
 
     const group = elementAttribute(e, "groupIds")?.at(-1);
 
-    return (
-      this.live().find(
-        (n) =>
-          elementAttribute(n, "customData")?.icon &&
-          group &&
-          elementAttribute(n, "groupIds")?.at(-1) === group,
-      ) ?? e
-    );
+    const icon = group ? this.lookup.iconIn(group) : undefined;
+
+    return icon ?? e;
   }
 
   /** A sticky note, or free text (what the agent wrote before sticky notes existed). */
@@ -1661,12 +1659,7 @@ export class Scene {
 
     const group = elementAttribute(el, "groupIds")?.at(-1);
 
-    return group
-      ? this.live().filter(
-          (part) =>
-            elementAttribute(part, "customData")?.componentPart && this.groupsOf(part).has(group),
-        )
-      : [];
+    return group ? [...this.lookup.partsIn(group)] : [];
   }
 
   private deleteEl(el: El) {
