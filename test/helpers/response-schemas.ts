@@ -25,6 +25,8 @@ export const diagramPageSchema = z.looseObject({
 
 export const withIdSchema = z.looseObject({ id: z.string() });
 
+export const withClientIdSchema = z.looseObject({ client_id: z.string() });
+
 export const errorBodySchema = z.looseObject({ error: z.string() });
 
 export const templateInfoSchema = z.looseObject({ id: z.string(), name: z.string() });

@@ -42,7 +42,8 @@ export async function checkCallbackDestination(env: Env, value: string): Promise
 
       const response = await fetch(endpoint, {
         headers: { accept: "application/dns-json" },
-        redirect: "error",
+        // A 3xx fails the check below. workerd rejects redirect: "error".
+        redirect: "manual",
         signal: AbortSignal.timeout(5_000),
       });
 

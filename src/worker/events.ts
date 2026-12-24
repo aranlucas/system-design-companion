@@ -540,7 +540,8 @@ async function post(
     const res = await fetch(sub.callbackUrl, {
       method: "POST",
       // A redirect can point at an internal address that the subscribe-time check missed.
-      redirect: "error",
+      // Callers treat a 3xx as undelivered. workerd rejects redirect: "error".
+      redirect: "manual",
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
       headers: {
         "content-type": "application/json",
