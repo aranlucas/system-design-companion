@@ -114,15 +114,7 @@ export default {
       return signInPage(request, url);
     }
 
-    // The dev server passes WebSocket upgrades on as http:, even when it serves HTTPS.
-    const response = await worker.fetch(
-      request.headers.has("Upgrade")
-        ? new Request(request.url.replace(/^http:/, "https:"), request)
-        : request,
-      env,
-      ctx,
-    );
-
+    const response = await worker.fetch(request, env, ctx);
     const location = response.headers.get("Location");
 
     if (!location?.startsWith(`${issuer}/oauth2/authorize`)) {
