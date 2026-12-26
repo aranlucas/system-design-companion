@@ -107,8 +107,6 @@ type SearchNode = {
   start: SidePort;
 };
 
-type HeapItem<T> = { f: number; v: T };
-
 type LabelSpot = { t: number; box: Box };
 
 type ScoredSpot = LabelSpot & { score: number };
@@ -215,61 +213,68 @@ function sidePorts(b: Box, other: Box, gap: number): SidePort[] {
   });
 }
 
-/** Binary min-heap keyed by f. */
+/** Binary min-heap. Compare priorities without allocating a wrapper for each search node. */
 class Heap<T> {
-  private items: HeapItem<T>[] = [];
+  private readonly priorities: number[] = [];
+  private readonly items: T[] = [];
+
   get size() {
     return this.items.length;
   }
-  push(f: number, v: T) {
-    const a = this.items;
-    a.push({ f, v });
-    let i = a.length - 1;
 
-    while (i > 0) {
-      const p = (i - 1) >> 1;
+  push(priority: number, value: T) {
+    const { items, priorities } = this;
+    let index = items.length;
+    items.push(value);
+    priorities.push(priority);
 
-      if (a[p].f <= a[i].f) {
+    while (index > 0) {
+      const parent = (index - 1) >> 1;
+
+      if (priorities[parent] <= priority) {
         break;
       }
 
-      [a[p], a[i]] = [a[i], a[p]];
-      i = p;
+      priorities[index] = priorities[parent];
+      items[index] = items[parent];
+      index = parent;
     }
+
+    priorities[index] = priority;
+    items[index] = value;
   }
+
   pop(): T {
-    const a = this.items;
-    const top = a[0];
-    const last = requiredValue(a.pop(), "a.pop()");
+    const { items, priorities } = this;
+    const first = items[0];
+    const last = requiredValue(items.pop(), "nonempty heap");
+    const priority = requiredValue(priorities.pop(), "heap priority");
 
-    if (a.length) {
-      a[0] = last;
-      let i = 0;
-
-      for (;;) {
-        const l = 2 * i + 1;
-        const r = l + 1;
-
-        let m = i;
-
-        if (l < a.length && a[l].f < a[m].f) {
-          m = l;
-        }
-
-        if (r < a.length && a[r].f < a[m].f) {
-          m = r;
-        }
-
-        if (m === i) {
-          break;
-        }
-
-        [a[m], a[i]] = [a[i], a[m]];
-        i = m;
-      }
+    if (items.length === 0) {
+      return first;
     }
 
-    return top.v;
+    let index = 0;
+
+    while (2 * index + 1 < items.length) {
+      const left = 2 * index + 1;
+      const right = left + 1;
+      // Keep the original preference for the left child on equal costs.
+      const next = right < items.length && priorities[right] < priorities[left] ? right : left;
+
+      if (priorities[next] >= priority) {
+        break;
+      }
+
+      priorities[index] = priorities[next];
+      items[index] = items[next];
+      index = next;
+    }
+
+    items[index] = last;
+    priorities[index] = priority;
+
+    return first;
   }
 }
 
@@ -397,7 +402,7 @@ export function routeOrthogonal(
     (a, b) => routeDistance(a) - routeDistance(b) || (a.id < b.id ? -1 : 1),
   );
 
-  const grids = new Map<string, Uint8Array>();
+  const grids = new Map<string, ReturnType<typeof buildGrid>>();
   const state = new Map<string, Found>();
   const key = (b: Box, s: Side, along = 0) => `${b.x},${b.y},${b.w},${b.h}:${s}:${along}`;
   const pair = (r: RouteRequest) => [key(r.from, "top"), key(r.to, "top")].toSorted().join("|");
@@ -524,12 +529,8 @@ export function routeOrthogonal(
 
   return out;
 
-  function routeOne(
-    req: RouteRequest,
-    routed: Seg[],
-    sideCost: SideCost,
-    reach: number | null,
-  ): Found {
+  // Obstacle geometry and ports are fixed across reroutes. Crossing and side costs change.
+  function buildGrid(req: RouteRequest, reach: number | null) {
     // The search area: around both shapes, or everywhere.
     const region =
       reach === null
@@ -599,47 +600,36 @@ export function routeOrthogonal(
     const xi = new Map(gx.map((v, i) => [v, i]));
     const yi = new Map(gy.map((v, i) => [v, i]));
     const free = (p: Pt) => inBounds(p) && within(p) && !edges.some((b) => inside(p, b));
-    // Which vertices are free and which unit moves are clear depend only on this route's shapes,
-    // not on the other routes, so they're computed once and reused across reroute rounds.
-    const W0 = gx.length;
-    const H0 = gy.length;
+    const W = gx.length;
+    const H = gy.length;
     // Every obstacle edge is a grid line and so is the middle of every gap, so each obstacle has a
     // line strictly inside it: a step between neighbouring points is clear exactly when both are
     // free. Free points are found by blanking the cells each obstacle covers.
-    const gridKey = `${req.id}:${String(reach)}`;
-    let freeV = grids.get(gridKey);
+    const grid = new Uint8Array(W * H);
 
-    if (!freeV) {
-      freeV = new Uint8Array(W0 * H0);
-
-      for (let j = 0; j < H0; j++) {
-        for (let i = 0; i < W0; i++) {
-          const p = { x: gx[i], y: gy[j] };
-          freeV[j * W0 + i] = inBounds(p) && within(p) ? 1 : 0;
-        }
+    for (let j = 0; j < H; j++) {
+      for (let i = 0; i < W; i++) {
+        const p = { x: gx[i], y: gy[j] };
+        grid[j * W + i] = inBounds(p) && within(p) ? 1 : 0;
       }
-
-      for (const o of edges) {
-        const i0 = firstAbove(gx, o.x);
-        const i1 = firstAtOrAbove(gx, o.x + o.w);
-
-        const j0 = firstAbove(gy, o.y);
-        const j1 = firstAtOrAbove(gy, o.y + o.h);
-
-        for (let j = j0; j < j1; j++) {
-          freeV.fill(0, j * W0 + i0, j * W0 + i1);
-        }
-      }
-
-      grids.set(gridKey, freeV);
     }
 
-    const grid = freeV;
+    for (const o of edges) {
+      const i0 = firstAbove(gx, o.x);
+      const i1 = firstAtOrAbove(gx, o.x + o.w);
+
+      const j0 = firstAbove(gy, o.y);
+      const j1 = firstAtOrAbove(gy, o.y + o.h);
+
+      for (let j = j0; j < j1; j++) {
+        grid.fill(0, j * W + i0, j * W + i1);
+      }
+    }
+
     // The stub between a side and its lead-out point crosses its own shape's clearance by design.
     const stubClear = (a: Pt, b: Pt) => !others.some((o) => segmentBlocked(a, b, o));
 
     const goal = new Map<number, SidePort>();
-    const W = gx.length;
 
     const id = (x: number, y: number) =>
       requiredValue(yi.get(y), "yi.get(y)") * W + requiredValue(xi.get(x), "xi.get(x)");
@@ -654,6 +644,26 @@ export function routeOrthogonal(
       // Arriving means travelling opposite to the side's outward direction.
       goal.set(id(q.x, q.y) * 4 + ((e.dir + 2) % 4), e);
     }
+
+    return { gx, gy, grid, goal, starts, leadOut, free, stubClear, id };
+  }
+
+  function routeOne(
+    req: RouteRequest,
+    routed: Seg[],
+    sideCost: SideCost,
+    reach: number | null,
+  ): Found {
+    const gridKey = `${req.id}:${String(reach)}`;
+    let cached = grids.get(gridKey);
+
+    if (!cached) {
+      cached = buildGrid(req, reach);
+      grids.set(gridKey, cached);
+    }
+
+    const { gx, gy, grid, goal, starts, leadOut, free, stubClear, id } = cached;
+    const W = gx.length;
 
     // Other routes, horizontal ones sorted by y and vertical ones by x, so a step only looks at
     // the few that lie in its own band.
@@ -694,8 +704,9 @@ export function routeOrthogonal(
       return c;
     };
 
-    // A step's cost doesn't change during one search, and it's reached from several directions.
-    const stepCost = new Float64Array(gx.length * gy.length * 4).fill(-1);
+    // Neighbouring cells share an edge in either direction. Keep one vertical and one
+    // horizontal cost per cell. Distinct grid lines make every computed cost positive.
+    const stepCost = new Float64Array(gx.length * gy.length * 2);
 
     const heap = new Heap<SearchNode>();
     const best = new Float64Array(gx.length * gy.length * 4).fill(Infinity);
@@ -743,35 +754,36 @@ export function routeOrthogonal(
         const i = (n.v % W) + DIRS[d].x;
         const j = Math.floor(n.v / W) + DIRS[d].y;
 
-        if (i < 0 || j < 0 || i >= W || j >= gy.length || !grid[j * W + i]) {
+        const v = j * W + i;
+
+        if (i < 0 || j < 0 || i >= W || j >= gy.length || !grid[v]) {
           continue;
         }
 
         const q = { x: gx[i], y: gy[j] };
-        const step = n.v * 4 + d;
+        const step = Math.min(n.v, v) * 2 + (d % 2);
 
-        if (stepCost[step] < 0) {
+        if (stepCost[step] === 0) {
           stepCost[step] = segCost(n.p, q);
         }
 
         const g = n.g + stepCost[step] + (d === n.dir ? 0 : BEND);
 
+        if (best[v * 4 + d] <= g) {
+          continue;
+        }
+
+        const arrival = goal.get(v * 4 + d);
+        const endBonus = arrival ? sideCost(req.to, arrival) : 0;
+
         const next: SearchNode = {
-          v: id(q.x, q.y),
+          v,
           dir: d,
           g,
           prev: n,
           p: q,
           start: n.start,
         };
-
-        if (best[next.v * 4 + d] <= g) {
-          continue;
-        }
-
-        const endBonus = goal.get(next.v * 4 + d)
-          ? sideCost(req.to, requiredValue(goal.get(next.v * 4 + d), "goal.get(next.v * 4 + d)"))
-          : 0;
 
         heap.push(g + endBonus + h(q), next);
       }
