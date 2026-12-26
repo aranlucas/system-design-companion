@@ -3,8 +3,8 @@
 // This is a global script, not a module, so its interface merges with the Env
 // that `cf workers types` generates in .cloudflare/types/index.d.ts.
 interface Env {
-  /** Stable SDK secret for signing ChatGPT cookies and encrypting plan tokens at rest. */
-  LWC_SECRET?: string;
+  /** App-scoped ZeroRouter gateway key for GPT-Live. */
+  ZEROROUTER_API_KEY?: string;
   /** Exact plain-text token supplied by the OpenAI submission portal. */
   OPENAI_APPS_CHALLENGE?: string;
   /** Comma-separated exact callback hostnames controlled by trusted MCP receivers. */

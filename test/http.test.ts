@@ -646,7 +646,7 @@ describe("routing", () => {
     expect(challenge).toContain(
       'resource_metadata="https://design.example/.well-known/oauth-protected-resource/mcp"',
     );
-    expect(challenge).toContain('scope="mcp:read"');
+    expect(challenge).toContain('scope="mcp:read mcp:write"');
     expect(challenge).not.toContain("error=");
   });
 

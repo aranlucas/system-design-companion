@@ -33,7 +33,7 @@ Set these as Worker secrets per environment:
 
 - `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET`: a confidential client from [Auth](https://auth.aranlucas.workers.dev/account/operator) using authorization code, `client_secret_basic`, PKCE S256 and scopes `openid profile email`. Register only the exact callback, `<HTTPS origin>/api/auth/callback/sidequest`. Localhost, HTTP and wildcards are not allowed, so local sign-in needs an HTTPS tunnel.
 - `BETTER_AUTH_SECRET`: `openssl rand -base64 32`. Keep it stable and never copy the central Auth secret.
-- `LWC_SECRET`: stable random value for the ChatGPT interviewer. Changing it disconnects existing ChatGPT sessions.
+- `ZEROROUTER_API_KEY`: app-scoped gateway key for the GPT-Live interviewer. Session setup appears in [ZeroRouter Requests](https://zerorouter.fly.dev/dashboard/#/requests).
 - `MCP_EVENT_CALLBACK_HOSTS`: exact, comma-separated webhook hostnames run by operators you trust. Do not allow wildcards or user-controlled domains. Empty rejects all event subscriptions.
 - `OPENAI_APPS_CHALLENGE`: optional OpenAI domain-verification token.
 

@@ -114,19 +114,6 @@ export async function browserLogout(request: Request, env: Env): Promise<Respons
 
   headers.set("Cache-Control", "no-store");
 
-  if (env.LWC_SECRET) {
-    const { chatgptAuth } = await import("./chatgpt.ts");
-    const url = new URL("/api/chatgpt/logout", request.url);
-
-    const response = await chatgptAuth(env).handler(
-      new Request(url, { method: "POST", headers: request.headers }),
-    );
-
-    for (const value of response.headers.getSetCookie()) {
-      headers.append("Set-Cookie", value);
-    }
-  }
-
   return new Response(null, {
     status: 204,
     headers,

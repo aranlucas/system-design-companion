@@ -868,10 +868,6 @@ body,
 .excalidraw .interviewer-panel > * {
   flex-shrink: 0;
 }
-.excalidraw .interviewer-intro h3 {
-  font-size: 1.25rem;
-  margin: 12px 0 8px;
-}
 .excalidraw .interviewer-conversation {
   display: flex;
   flex-direction: column;
@@ -882,9 +878,6 @@ body,
   padding: 12px;
   background: var(--color-surface-low);
   border-radius: 8px;
-}
-.excalidraw .interviewer-message-user {
-  border-inline-start: 3px solid var(--color-primary);
 }
 .excalidraw .interviewer-message p {
   white-space: pre-wrap;
@@ -905,10 +898,6 @@ body,
   border-radius: 6px;
   padding: 10px;
   resize: vertical;
-}
-.excalidraw .interviewer-note {
-  font-size: 0.8rem;
-  line-height: 1.5;
 }
 .excalidraw .interviewer-panel :is(select, textarea, button) {
   max-width: 100%;

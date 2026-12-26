@@ -32,9 +32,6 @@ export function sharedAuthOwner(userId: string) {
 /** Everything the authorization server can grant. */
 const SCOPES_SUPPORTED = ["mcp:read", "mcp:write"];
 
-/** The minimum for any MCP access, so clients ask for it first. */
-const REQUIRED_SCOPES = ["mcp:read"];
-
 /** Plain-language descriptions shown next to each scope on the consent page. */
 const SCOPE_BLURB = {
   "mcp:read": "read and watch your diagrams",
@@ -42,6 +39,8 @@ const SCOPE_BLURB = {
 };
 
 const scopeDescriptions = new Map(Object.entries(SCOPE_BLURB));
+
+const consentBindingSchema = z.object({ user: z.string(), scope: z.array(z.string()) });
 
 /** The resource server's half: token in, MCP handler out. */
 type McpApiHandler = ExportedHandler<Env> & { fetch: NonNullable<ExportedHandler<Env>["fetch"]> };
@@ -91,7 +90,9 @@ function providerOptions(
     // registration; DCR stays as the compatibility path for older clients.
     clientIdMetadataDocumentEnabled: true,
     scopesSupported: SCOPES_SUPPORTED,
-    requiredScopes: REQUIRED_SCOPES,
+    // Request the available scopes up front for clients that cannot step up after a 403.
+    // Consent still requires an explicit opt-in for writes.
+    requiredScopes: SCOPES_SUPPORTED,
     resourceMetadata: {
       resource: `${origin}${MCP_ROUTE}`,
       authorization_servers: [origin],
@@ -187,9 +188,11 @@ async function startAuthorization(
   // Only issue the one-time handle once the client can be shown to the user.
   const transaction = await oauth.beginConsent(authRequest);
   // Match the provider's ten-minute TTL without persisting its decryption handle.
-  await env.OAUTH_KV.put(`consent-sub:${await sha256(transaction.handle)}`, user, {
-    expirationTtl: 600,
-  });
+  await env.OAUTH_KV.put(
+    `consent-binding:${await sha256(transaction.handle)}`,
+    JSON.stringify({ user, scope: consent.scope }),
+    { expirationTtl: 600 },
+  );
 
   return consentPage(consent, transaction, origin);
 }
@@ -218,17 +221,17 @@ async function decide(request: Request, env: Env, oauth: OAuthHelpers): Promise<
     return renderMessage(401, "Your sign-in expired. Restart authorization to continue.");
   }
 
-  const subject = await env.OAUTH_KV.get(`consent-sub:${await sha256(handle)}`);
+  const binding = consentBindingSchema.safeParse(
+    await env.OAUTH_KV.get(`consent-binding:${await sha256(handle)}`, "json"),
+  );
 
-  if (subject !== user) {
+  if (!binding.success || binding.data.user !== user) {
     return renderMessage(403, "Consent expired or the account changed. Restart authorization.");
   }
 
-  // The page decides the scope, but only from what the server supports.
-  const scope = form
-    .getAll("scope")
-    .map(String)
-    .filter((s) => SCOPES_SUPPORTED.includes(s));
+  // Only grant scopes that were both shown on the consent screen and approved.
+  const selected = new Set(form.getAll("scope"));
+  const scope = binding.data.scope.filter((s) => selected.has(s));
 
   const approved = await oauth.approveConsent(request, handle, { scope });
 
@@ -322,7 +325,7 @@ function consentPage(
   ${consent.scope
     .map(
       (s) =>
-        `<label class="scope"><input type="checkbox" name="scope" value="${escape(s)}" checked />` +
+        `<label class="scope"><input type="checkbox" name="scope" value="${escape(s)}"${s === "mcp:read" ? " checked" : ""} />` +
         `<span><code>${escape(s)}</code> <span class="muted">${escape(scopeDescriptions.get(s) ?? "")}</span></span></label>`,
     )
     .join("\n  ")}

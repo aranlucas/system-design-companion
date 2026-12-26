@@ -26,7 +26,7 @@ function devSecrets(mode: string | undefined) {
 
   return {
     BETTER_AUTH_SECRET: bindings.secret(),
-    LWC_SECRET: bindings.secret(),
+    ZEROROUTER_API_KEY: bindings.secret(),
     AUTH_CLIENT_ID: bindings.secret(),
     AUTH_CLIENT_SECRET: bindings.secret(),
     MCP_EVENT_CALLBACK_HOSTS: bindings.secret(),

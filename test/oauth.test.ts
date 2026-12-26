@@ -10,7 +10,8 @@ import worker from "@/worker/index.ts";
 import { sharedAuthOwner } from "@/worker/oauth.ts";
 import { deliverDiagramEvent } from "@/worker/events.ts";
 import { createDiagram, diagramUrl } from "@/worker/store.ts";
-import { testCtx, type TestEnv } from "@test/helpers/fakes.ts";
+import { DiagramRoom } from "@/worker/room.ts";
+import { makeRoomCtx, makeWs, testCtx, type TestEnv } from "@test/helpers/fakes.ts";
 
 const ORIGIN = "https://design.example";
 
@@ -121,11 +122,15 @@ async function consent(scope = "mcp:read mcp:write", registeredClientId?: string
   };
 }
 
-async function authorize(scope = "mcp:read mcp:write", clientId?: string): Promise<Authorization> {
+async function authorize(
+  scope = "mcp:read mcp:write",
+  clientId?: string,
+  approvedScope = scope,
+): Promise<Authorization> {
   const started = await consent(scope, clientId);
   const form = new URLSearchParams({ handle: started.handle, decision: "allow" });
 
-  for (const item of scope.split(" ")) {
+  for (const item of approvedScope.split(" ")) {
     form.append("scope", item);
   }
 
@@ -228,7 +233,7 @@ describe("OAuth authorization", () => {
       resource: RESOURCE,
       authorization_servers: [ORIGIN],
       bearer_methods_supported: ["header"],
-      scopes_supported: ["mcp:read"],
+      scopes_supported: ["mcp:read", "mcp:write"],
     });
 
     const issuer = z.array(z.string()).parse(metadata.authorization_servers)[0];
@@ -255,7 +260,7 @@ describe("OAuth authorization", () => {
     expect(response.headers.get("WWW-Authenticate")).toContain(
       `resource_metadata="${RESOURCE_METADATA}"`,
     );
-    expect(response.headers.get("WWW-Authenticate")).toContain('scope="mcp:read"');
+    expect(response.headers.get("WWW-Authenticate")).toContain('scope="mcp:read mcp:write"');
   });
 
   it("gives grants only to shared Auth users", () => {
@@ -285,7 +290,7 @@ describe("OAuth authorization", () => {
       expect(expired.headers.get("WWW-Authenticate")).toContain(
         `resource_metadata="${RESOURCE_METADATA}"`,
       );
-      expect(expired.headers.get("WWW-Authenticate")).toContain('scope="mcp:read"');
+      expect(expired.headers.get("WWW-Authenticate")).toContain('scope="mcp:read mcp:write"');
 
       const refresh = await call("/oauth/token", {
         method: "POST",
@@ -427,6 +432,115 @@ describe("OAuth authorization", () => {
     expect(retried.status).toBe(200);
     expect(env.db.count("diagrams")).toBe(1);
     expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("allows only an explicitly approved write grant to edit the disposable canvas", async () => {
+    const discovery = await call("/mcp");
+    const challenge = requiredTestValue(discovery.headers.get("WWW-Authenticate"));
+    const requested = requiredTestValue(/\bscope="([^"]+)"/.exec(challenge))[1];
+    const consentPage = await consent(requested);
+    expect(consentPage.html).toContain('value="mcp:read" checked');
+    expect(consentPage.html).toContain('value="mcp:write" />');
+    const read = await authorize(requested, consentPage.clientId, "mcp:read");
+    const readToken = tokensSchema.parse(await (await exchange(read)).json()).access_token;
+    const write = await authorize(requested);
+    const writeToken = tokensSchema.parse(await (await exchange(write)).json()).access_token;
+
+    const board = await createDiagram(env.env, "Disposable OAuth canvas", undefined, "auth%3A123");
+    const { ctx, addWs } = makeRoomCtx();
+    const room = new DiagramRoom(ctx, env.env);
+    await room.init(board.id, board.name);
+    env.rooms.set(board.id, room);
+    const tab = makeWs();
+    addWs(tab);
+    const diagram = diagramUrl(ORIGIN, board.id);
+
+    const patch = {
+      name: "apply_patch",
+      arguments: { diagram, ops: [{ op: "add_node", label: "OAuth test node" }] },
+    };
+
+    const mermaid = {
+      name: "import_mermaid",
+      arguments: { diagram, source: "flowchart LR; A --> B" },
+    };
+
+    const scene = { name: "get_scene", arguments: { diagram, format: "raw" } };
+
+    const toolResult = z.object({
+      result: z.object({ structuredContent: z.record(z.string(), z.unknown()) }),
+    });
+
+    expect(
+      (await rpc(readToken, "tools/call", { name: "join_session", arguments: { diagram } })).status,
+    ).toBe(200);
+    expect(
+      toolResult.parse(await rpcBody(await rpc(readToken, "tools/call", scene))).result
+        .structuredContent.elements,
+    ).toEqual([]);
+
+    const denied = await Promise.all(
+      [patch, mermaid].map((tool) => rpc(readToken, "tools/call", tool)),
+    );
+
+    for (const response of denied) {
+      expect(response.status).toBe(403);
+      expect(response.headers.get("WWW-Authenticate")).toContain('error="insufficient_scope"');
+    }
+
+    expect(await room.getRaw()).toEqual([]);
+
+    const patched = toolResult.parse(await rpcBody(await rpc(writeToken, "tools/call", patch)));
+    expect(patched.result.structuredContent.changed).toBeGreaterThan(0);
+    const elements = await room.getRaw();
+    const imported = rpc(writeToken, "tools/call", mermaid);
+
+    const tabRequest = await vi.waitFor(() => {
+      const wire = tab.sent
+        .map((message) =>
+          z
+            .object({
+              method: z.string(),
+              reqId: z.string(),
+              params: z.unknown(),
+            })
+            .safeParse(JSON.parse(message)),
+        )
+        .find((result) => result.success && result.data.method === "mermaid");
+
+      return requiredTestValue(wire?.data);
+    });
+
+    expect(tabRequest.params).toEqual({ source: mermaid.arguments.source });
+    await room.webSocketMessage(
+      tab,
+      JSON.stringify({
+        type: "rpc_result",
+        reqId: tabRequest.reqId,
+        ok: true,
+        data: { elements: [{ ...elements[0], id: "imported-mermaid-node", boundElements: null }] },
+      }),
+    );
+    const result = toolResult.parse(await rpcBody(await imported));
+    expect(result.result.structuredContent.added).toBeGreaterThan(0);
+    expect((await room.getRaw()).map((element) => element.id)).toContain("imported-mermaid-node");
+    const after = await rpc(readToken, "tools/call", scene);
+    expect((await rpcBody(after)).result).toBeDefined();
+    expect((await rpc(readToken, "tools/call", patch)).status).toBe(403);
+  });
+
+  it("cannot grant write by adding it to a read-only consent form", async () => {
+    const auth = await authorize("mcp:read", undefined, "mcp:read mcp:write");
+
+    const issued = tokensSchema.parse(await (await exchange(auth)).json());
+
+    const response = await rpc(issued.access_token, "tools/call", {
+      name: "create_diagram",
+      arguments: { name: "Unrequested write" },
+    });
+
+    expect(response.status).toBe(403);
+    expect(env.db.count("diagrams")).toBe(0);
   });
 
   it("rejects an incorrect PKCE verifier and never redeems an authorization code twice", async () => {

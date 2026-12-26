@@ -9,6 +9,7 @@ import { live } from "./web-engine.ts";
 
 declare global {
   interface Window {
+    interviewEvents: string[];
     excalidrawAPI: ExcalidrawImperativeAPI | null;
   }
 }
@@ -31,16 +32,82 @@ test("Auth sign-in opens the private workspace and creates a board", async ({
   await app.screenshot("auth-board-created");
 });
 
-test("drawing changes reach the interviewer, view changes do not, and answers stream", async ({
+async function mockVoice() {
+  await live.context().addInitScript(() => {
+    const sent: string[] = [];
+    window.interviewEvents = sent;
+
+    const createChannel = () => {
+      const channel = Object.assign(new EventTarget(), {
+        readyState: "open",
+        send(raw: string) {
+          sent.push(raw);
+
+          if (raw.includes('"session.close"')) {
+            channel.dispatchEvent(
+              new MessageEvent("message", {
+                data: JSON.stringify({ type: "session.closed" }),
+              }),
+            );
+          }
+        },
+        close() {},
+      });
+
+      return channel;
+    };
+
+    class Peer extends EventTarget {
+      iceGatheringState = "complete";
+      localDescription = { sdp: "v=0" };
+      channel = createChannel();
+
+      addTrack() {}
+      createDataChannel() {
+        return this.channel;
+      }
+      createOffer() {
+        return this.localDescription;
+      }
+      setLocalDescription() {}
+      setRemoteDescription() {
+        this.channel.dispatchEvent(new Event("open"));
+        this.channel.dispatchEvent(
+          new MessageEvent("message", {
+            data: JSON.stringify({
+              type: "session.output_transcript.delta",
+              delta: "How does this design handle failure?",
+            }),
+          }),
+        );
+      }
+
+      close() {}
+    }
+
+    Object.defineProperty(window, "RTCPeerConnection", { value: Peer });
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+      value: () => ({ getAudioTracks: () => [{ enabled: true, stop() {} }] }),
+    });
+  });
+}
+
+const voiceEvents = () => live.page().evaluate(() => window.interviewEvents);
+
+test("GPT-Live receives canvas edits and typed answers but ignores view changes", async ({
   app,
   screen,
   browser,
   workspace,
 }) => {
+  await mockVoice();
   await app.open("/d/practice");
   await screen.getByRole("button", "Open interviewer").tap();
+  await expect(screen.getByRole("button", "Continue with ChatGPT")).toHaveCount(0);
+  await expect(screen.getByRole("link", "ZeroRouter request activity")).toBeVisible();
   await screen.getByRole("button", "Start interview").tap();
-  await expect(screen.getByText("Question 1:", { exact: false })).toBeVisible();
+  await expect(screen.getByText("How does this design handle failure?")).toBeVisible();
+  expect(workspace.requests).toEqual(['{"sdp":"v=0"}']);
   await live.page().clock.install();
   await browser.keyboard.press("r");
   await browser.mouse.move(350, 250);
@@ -49,61 +116,28 @@ test("drawing changes reach the interviewer, view changes do not, and answers st
   await browser.mouse.up();
   await expect.poll(() => workspace.elements.length).toBeGreaterThan(0);
   await live.page().clock.runFor(16_000);
-  await expect(screen.getByText("Question 2:", { exact: false })).toBeVisible();
-  expect(workspace.requests[1]).toContain("input_image");
-  expect(workspace.requests[1]).toContain("rectangle");
-  expect(workspace.requests[1]).toContain("added");
+  expect((await voiceEvents())[1]).toContain("Added rectangle");
   await screen.getByRole("button", "Zoom in").tap();
   await live.page().clock.runFor(16_000);
-  expect(workspace.requests).toHaveLength(2);
-  await screen
-    .getByLabel("Your answer")
-    .fill("I would replicate the database across availability zones.");
+  expect(await voiceEvents()).toHaveLength(2);
+  await screen.getByLabel("Your answer").fill("I would replicate the database.");
   await screen.getByRole("button", "Send answer").tap();
-  await expect(screen.getByText("Question 3:", { exact: false })).toBeVisible();
-  expect(workspace.requests[2]).toContain("replicate the database");
-  await app.screenshot("interviewer-drawing-and-answer");
+  expect((await voiceEvents())[2]).toContain("replicate the database");
+  await screen.getByRole("button", "End interview").tap();
+  await expect(screen.getByRole("button", "Start interview")).toBeVisible();
+  expect((await voiceEvents())[3]).toContain("session.close");
 });
 
-test("pausing holds drawing changes until the interview resumes", async ({
-  app,
-  screen,
-  browser,
-  workspace,
-}) => {
-  await app.open("/d/practice");
-  await screen.getByRole("button", "Open interviewer").tap();
-  await screen.getByRole("button", "Start interview").tap();
-  await expect(screen.getByText("Question 1:", { exact: false })).toBeVisible();
-  await live.page().clock.install();
-  await screen.getByRole("button", "Pause interviewer").tap();
-  await browser.keyboard.press("r");
-  await browser.mouse.move(350, 250);
-  await browser.mouse.down();
-  await browser.mouse.move(550, 400);
-  await browser.mouse.up();
-  await expect.poll(() => workspace.elements.length).toBeGreaterThan(0);
-  await live.page().clock.runFor(16_000);
-  expect(workspace.requests).toHaveLength(1);
-  await screen.getByRole("button", "Resume interview").tap();
-  await expect(screen.getByText("Question 2:", { exact: false })).toBeVisible();
-  expect(workspace.requests[1]).toContain("rectangle");
-});
-
-test("a failed model response can be retried without losing the conversation", async ({
-  app,
-  screen,
-  workspace,
-}) => {
+test("a failed voice setup can be retried", async ({ app, screen, workspace }) => {
+  await mockVoice();
   workspace.failResponse = true;
   await app.open("/d/practice");
   await screen.getByRole("button", "Open interviewer").tap();
   await screen.getByRole("button", "Start interview").tap();
-  await expect(screen.getByRole("button", "Retry response")).toBeVisible();
+  await expect(screen.getByText("Voice setup unavailable")).toBeVisible();
   workspace.failResponse = false;
-  await screen.getByRole("button", "Retry response").tap();
-  await expect(screen.getByText("Question 2:", { exact: false })).toBeVisible();
-  await expect(screen.getByRole("button", "Retry response")).toHaveCount(0);
+  await screen.getByRole("button", "Start interview").tap();
+  await expect(screen.getByText("How does this design handle failure?")).toBeVisible();
 });
 
 /** Edges of an element's contents: text can be wider than the element that holds it. */
@@ -141,6 +175,7 @@ async function expectTopRightButtonsToFit(width: number) {
 }
 
 test("the interviewer is usable from the mobile canvas menu", async ({ app, screen, browser }) => {
+  await mockVoice();
   await browser.setViewport({ width: 390, height: 844 });
   await app.open("/d/practice");
   await expectTopRightButtonsToFit(768);
@@ -149,28 +184,11 @@ test("the interviewer is usable from the mobile canvas menu", async ({ app, scre
   await screen.getByRole("button", "Canvas menu").tap();
   await screen.getByRole("menuitem", "Interviewer").tap();
   await screen.getByRole("button", "Start interview").tap();
-  await expect(screen.getByText("Question 1:", { exact: false })).toBeVisible();
+  await expect(screen.getByText("How does this design handle failure?")).toBeVisible();
   await screen.getByLabel("Your answer").fill("The target is one million requests per day.");
   await screen.getByRole("button", "Send answer").tap();
-  await expect(screen.getByText("Question 2:", { exact: false })).toBeVisible();
+  await expect(screen.getByText("The target is one million requests per day.")).toBeVisible();
   await app.screenshot("mobile-interviewer");
-});
-
-test("the fixed model starts an interview without model discovery", async ({
-  app,
-  screen,
-  workspace,
-}) => {
-  workspace.failModels = true;
-  await app.open("/d/practice");
-  await screen.getByRole("button", "Open interviewer").tap();
-  await expect(screen.getByRole("button", "Start interview")).toBeEnabled();
-  await screen.getByRole("button", "Start interview").tap();
-  await expect(screen.getByText("Question 1:", { exact: false })).toBeVisible();
-  expect(workspace.modelRequests).toBe(0);
-  expect(workspace.requests).toHaveLength(1);
-  expect(workspace.requests[0]).toContain('"model":"gpt-5.5"');
-  await app.screenshot("fixed-model-interview");
 });
 
 // Real canvas reconciliation and socket reconnect; the server snapshot is controlled.
@@ -239,12 +257,13 @@ test("reliability regression: reconnect resends the equal-version local winner",
     .toBe(true);
 });
 
-test("a failed interview export preserves the saved scene and reload warns about offline edits", async ({
+test("a failed interview setup preserves the saved scene and reload warns about offline edits", async ({
   app,
   screen,
   browser,
   workspace,
 }) => {
+  await mockVoice();
   await app.open("/d/practice");
   await expect.poll(() => workspace.connections).toBe(1);
   await screen.getByRole("button", "Rectangle", { exact: true }).tap();
@@ -266,15 +285,10 @@ test("a failed interview export preserves the saved scene and reload warns about
   const saved = await scene();
   workspace.remoteElements = storedElementsSchema.parse(workspace.elements.at(-1)?.elements);
 
-  // Interrupt Excalidraw's JPEG export at the browser boundary.
-  await page.evaluate(() => {
-    HTMLCanvasElement.prototype.toBlob = () => {
-      throw new Error("Interrupted screenshot");
-    };
-  });
+  workspace.failResponse = true;
   await screen.getByRole("button", "Open interviewer").tap();
   await screen.getByRole("button", "Start interview").tap();
-  await expect(screen.getByText("Interrupted screenshot", { exact: false })).toBeVisible();
+  await expect(screen.getByText("Voice setup unavailable")).toBeVisible();
   expect(await scene()).toEqual(saved);
 
   const dialogs: string[] = [];

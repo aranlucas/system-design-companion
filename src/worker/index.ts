@@ -12,6 +12,7 @@ import {
   browserAuthConfigured,
 } from "./browser-auth.ts";
 import { readBounded, MAX_JSON_BYTES, takeBudget } from "./request-limits.ts";
+import { startInterview } from "./interviewer.ts";
 import { AUTHORIZE_ENDPOINT, AUTH_CALLBACK_PATH, isOAuthPath } from "./oauth-paths.ts";
 import type { McpPrincipal } from "./principal.ts";
 import {
@@ -70,23 +71,6 @@ app.get("/api/auth/session", async (c) => {
 });
 
 app.get("/api/auth/login", (c) => browserLogin(c.req.raw, c.env));
-
-app.all("/api/chatgpt/*", async (c) => {
-  c.header("Cache-Control", "no-store");
-  await requireBrowserUser(c.req.raw, c.env);
-
-  if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
-    requireSameOrigin(c.req.raw);
-  }
-
-  if (c.req.path === "/api/chatgpt/login" && c.req.method === "POST") {
-    await takeBudget(c.env, `chatgpt-login:${c.req.header("CF-Connecting-IP") ?? "unknown"}`, 20);
-  }
-
-  const { chatgptAuth } = await import("./chatgpt.ts");
-
-  return chatgptAuth(c.env).handler(c.req.raw);
-});
 
 app.post("/api/auth/logout", (c) => browserLogout(c.req.raw, c.env));
 
@@ -194,6 +178,8 @@ const deleteAuthorizedDiagram: Handler<WorkerEnv> = async (c) => {
 const diagrams = new Hono<WorkerEnv>();
 
 diagrams.use("*", authorizeDiagram);
+
+diagrams.post("/interview", (c) => startInterview(c.req.raw, c.env, c.var.diagram.id));
 
 diagrams.get("/interview-context", async (c) => {
   c.header("Cache-Control", "no-store");

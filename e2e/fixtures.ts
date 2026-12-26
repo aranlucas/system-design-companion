@@ -1,14 +1,11 @@
 import { test as base } from "@e2e-dev/web";
 import { z } from "zod";
 import { storedElementsSchema } from "../src/shared/schemas.ts";
-import { Scene, graphView } from "../src/shared/scene.ts";
 import { live } from "./web-engine.ts";
 
 export interface MockWorkspace {
   signedIn: boolean;
   failResponse: boolean;
-  failModels: boolean;
-  modelRequests: number;
   requests: string[];
   elements: RoomUpdate[];
   remoteElements: z.infer<typeof storedElementsSchema>;
@@ -34,34 +31,6 @@ interface WorkspaceFixtures {
   workspace: MockWorkspace;
 }
 
-const authenticated = {
-  status: "authenticated",
-  user: { accountId: "test-person", email: "candidate@example.com", planType: "plus" },
-};
-
-function responseStream(text: string, turn: number) {
-  const id = `msg_${turn}`;
-
-  return [
-    {
-      type: "response.created",
-      response: { id: `resp_${turn}`, created_at: 1, model: "gpt-5.5" },
-    },
-    { type: "response.output_item.added", output_index: 0, item: { type: "message", id } },
-    { type: "response.output_text.delta", item_id: id, output_index: 0, delta: text },
-    {
-      type: "response.output_item.done",
-      output_index: 0,
-      item: { type: "message", id, content: [{ type: "output_text", text, annotations: [] }] },
-    },
-    { type: "response.completed", response: {} },
-  ]
-    .map((event) => `data: ${JSON.stringify(event)}\n\n`)
-    .join("");
-}
-
-// The real React/Excalidraw and AI SDK code runs in Chromium. Only external
-// account, room and model boundaries are replaced; no plan is charged in CI.
 export const test = base.extend<WorkspaceFixtures>({
   // e2e sets fixtures up only for tests that name them; `auto` keeps every
   // journey behind these boundaries, including ones that never read `workspace`.
@@ -70,8 +39,6 @@ export const test = base.extend<WorkspaceFixtures>({
       const workspace: MockWorkspace = {
         signedIn: true,
         failResponse: false,
-        failModels: false,
-        modelRequests: 0,
         requests: [],
         elements: [],
         remoteElements: [],
@@ -99,51 +66,14 @@ export const test = base.extend<WorkspaceFixtures>({
 
         return route.fulfill({ status: 204 });
       });
-      await browser.route("**/api/chatgpt/session", (route) =>
-        route.fulfill({ json: workspace.signedIn ? authenticated : { status: "unauthenticated" } }),
-      );
-      await browser.route("**/api/chatgpt/login", (route) =>
-        route.fulfill({
-          json: {
-            status: "pending",
-            userCode: "TEST-1234",
-            verificationUrl: `${app.baseUrl ?? ""}/verification`,
-          },
-        }),
-      );
-      await browser.route("**/verification", (route) =>
-        route.fulfill({ body: "Test verification complete", contentType: "text/html" }),
-      );
-      await browser.route("**/api/chatgpt/status", (route) => {
-        workspace.signedIn = true;
-
-        return route.fulfill({ json: authenticated });
-      });
-      await browser.route("**/api/chatgpt/models", (route) => {
-        workspace.modelRequests += 1;
-
-        return route.fulfill(
-          workspace.failModels
-            ? { status: 403, json: { error: "models_request_failed" } }
-            : { json: { models: ["account-model"] } },
-        );
-      });
-      await browser.route("**/api/chatgpt/responses", (route) => {
+      await browser.route("**/api/d/practice/interview", (route) => {
         workspace.requests.push(route.request.postData ?? "");
 
-        if (workspace.failResponse) {
-          return route.fulfill({
-            status: 503,
-            json: { error: { message: "Plan unavailable", type: "server_error" } },
-          });
-        }
-
-        const turn = workspace.requests.length;
-
-        return route.fulfill({
-          contentType: "text/event-stream",
-          body: responseStream(`Question ${turn}: How does this design handle failure?`, turn),
-        });
+        return route.fulfill(
+          workspace.failResponse
+            ? { status: 502, json: { error: "Voice setup unavailable" } }
+            : { json: { type: "answer", sdp: "v=0" } },
+        );
       });
       await browser.route("**/api/templates", (route) => route.fulfill({ json: [] }));
       await browser.route("**/api/diagrams**", (route) =>
@@ -156,15 +86,6 @@ export const test = base.extend<WorkspaceFixtures>({
       );
       await browser.route("**/api/d/practice", (route) =>
         route.fulfill({ json: { id: "practice", name: "Practice board" } }),
-      );
-      await browser.route("**/api/d/practice/interview-context", (route) =>
-        route.fulfill({
-          json: {
-            scene: JSON.stringify(
-              graphView(new Scene(workspace.elements.flatMap((update) => update.elements))),
-            ),
-          },
-        }),
       );
       // e2e exposes Playwright through surfaceOf for facilities outside its facade.
       await live.context().routeWebSocket("**/ws/practice", (socket) => {
