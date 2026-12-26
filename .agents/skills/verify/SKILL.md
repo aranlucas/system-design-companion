@@ -85,7 +85,7 @@ see() { page "await page.$1.first().waitFor({ timeout: 15000 })"; }
 doctor() {
   setopt localoptions pipefail
   CHECKED=
-  local view=$RUN/app/public/mcp-view.html route listener
+  local view=$RUN/app/public/mcp-view.html route listener newer
   owned && [[ $APP = <1-> && $APP = $(< "$RUN/app.pid") && $URL = https://$NAME.localhost:$PROXY ]] &&
     ps -ww -p "$APP" -o command= | grep -Fq "$RUN/app/node_modules/.bin/vite dev -c test/verify/vite.config.ts" &&
     lsof -a -p "$APP" -d cwd -Fn | grep -Fx "n$RUN/app" &&
@@ -94,7 +94,8 @@ doctor() {
     listener=$(lsof -nP -iTCP:$route -sTCP:LISTEN -Fp | grep '^p') &&
     [[ $listener = p<1-> ]] && lsof -a -p "${listener#p}" -d cwd -Fn | grep -Fx "n$RUN/app" &&
     files | cmp - "$RUN/files" && (cd "$REPO" && shasum -c --status "$RUN/sums") &&
-    (cd "$RUN/app" && shasum -c --status "$RUN/sums" "$RUN/sums.view") && [[ -s $view && -z $(find "$REPO/src" "$RUN/app/src" "$REPO/vite.views.config.ts" "$RUN/app/vite.views.config.ts" -newer "$view" -type f 2>&1) ]] &&
+    (cd "$RUN/app" && shasum -c --status "$RUN/sums" "$RUN/sums.view") && [[ -s $view ]] &&
+    newer=$(find "$REPO"/{src,test/verify,vite.views.config.ts} "$RUN/app"/{src,test/verify,vite.views.config.ts} -type f -newer "$view") && [[ -z $newer ]] &&
     probe -sf "$URL/.well-known/oauth-protected-resource/mcp" | jq -e --arg url "$URL/mcp" '.resource == $url' &&
     probe -s -o /dev/null -w '%{redirect_url}\n' "$URL/api/auth/login" | grep -Fq "$URL/verify/authorize?" &&
     CHECKED="$RUN $APP $URL" && echo ready
@@ -118,17 +119,23 @@ Even after an interruption, use the printed assignments and this block in the re
 
 ```sh
 list_owned() {
-  local procs dirs
+  local procs dirs executables
   procs=$(ps -axww -o pid=,lstart=,command=) && dirs=$(lsof -a -u "$(id -u)" -d cwd -Fpn) || return 1
+  executables=$(ps -axww -o pid=,comm=) || return 1
   awk -v root="$RUN/" -v me="$$" '
-    NR==FNR { if (/^p/) pid=substr($0,2); if (/^n/) {
+    FILENAME==ARGV[1] {
+      if ($1==me) inspected=1
+      if ($0 ~ /\/(Google Chrome|Chromium|chrome|chrome-headless-shell)( Helper.*)?$/) browser[$1]=1
+      next
+    }
+    FILENAME==ARGV[2] { if (/^p/) pid=substr($0,2); if (/^n/) {
       if (pid==me) cwd=1
       if (index(substr($0,2) "/",root)==1) ours[pid]=1
     } next }
     $1==me { shell=1; next }
-    index($7,root)==1 || ($7 ~ /(^|\/)node$/ && index($8,root)==1) || ($0 ~ /Chrome|Chromium|chrome/ && index($0,"--user-data-dir=" root)) {print; next}
+    index($7,root)==1 || ($7 ~ /(^|\/)node$/ && index($8,root)==1) || (browser[$1] && index($0," --user-data-dir=" root "tmp/")) {print; next}
     ours[$1] { if ($7 ~ /(^|\/)(node|workerd|pnpm|npm|esbuild|vite|portless)$/) print; else unknown=1 }
-    END {if (!shell || !cwd || unknown) exit 1}' <(printf '%s\n' "$dirs") <(printf '%s\n' "$procs")
+    END {if (!inspected || !shell || !cwd || unknown) exit 1}' <(printf '%s\n' "$executables") <(printf '%s\n' "$dirs") <(printf '%s\n' "$procs")
 }
 clean_up() {
   local rows sig pid now i rest

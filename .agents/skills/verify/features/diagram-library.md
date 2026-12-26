@@ -27,7 +27,7 @@ page "await page.getByRole('button', { name: 'Rename diagram' }).click(); await 
 page "await page.goto('$URL/')"; see "getByRole('link', { name: 'Renamed' })"; see "getByRole('link', { name: 'Verify board' })"
 pw screenshot --filename=library.png > /dev/null
 # Bob asks for his list: 0 boards.
-request -s -b $EVIDENCE/bob.jar $URL/api/diagrams | jq '.items | length'
+BOARDS=$(request -fsS -b "$EVIDENCE/bob.jar" "$URL/api/diagrams") && jq -se 'select(length == 1 and .[0].items == []) | .[0].items | length' <<< "$BOARDS"
 # Click Delete but cancel: the row stays.
 pw click "getByRole('button', { name: 'Delete Renamed' })" | grep dialog; pw dialog-dismiss > /dev/null
 sql "SELECT name FROM diagrams WHERE id = '$SCRATCH'"
