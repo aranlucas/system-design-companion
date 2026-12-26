@@ -19,7 +19,7 @@ Open the board's link and sign in.
 Preconditions: `agent-edits.md` has run, so `$BOARD` holds Sessions and API.
 
 ```sh
-echo '{"browser":{"contextOptions":{"ignoreHTTPSErrors":true}}}' > $EVIDENCE/pw.json
+echo '{"browser":{"launchOptions":{"args":["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.0.0.1"]},"contextOptions":{"ignoreHTTPSErrors":true}}}' > $EVIDENCE/pw.json
 # Open the link signed out, then sign in: the board opens under its name.
 pw open --config=$EVIDENCE/pw.json $BOARD > $EVIDENCE/open.txt
 page "await page.getByRole('link', { name: 'Sign in as alice' }).click()"
@@ -49,4 +49,4 @@ Open the four images. The queue must be in `canvas.png`, `agent.png` and `reload
 
 - The notice lasts 2.5 seconds, so the observer starts before the edit.
 - The drawing step uses coordinates because the canvas has no elements to select.
-- One console error is expected: Excalidraw uses `unload`, which the page's permissions policy blocks.
+- External font requests are blocked. Excalidraw also uses `unload`, which the page's permissions policy blocks.
