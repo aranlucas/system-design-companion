@@ -21,8 +21,9 @@ NAME=verify.system-design-companion DB=821bb52f-1ad9-4534-9db0-09232af6e753
 owned() {
   local identity
   [[ $RUN = /private/tmp/companion.?????????? && -O $RUN && -d $RUN && ! -L $RUN &&
-     $STATE = "$RUN/state" && -d $STATE && ! -L $STATE && -f $RUN/.verify-run && ! -L $RUN/.verify-run ]] &&
-    identity=$(stat -f '%d:%i' "$RUN" "$STATE") &&
+     $STATE = "$RUN/state" && -d $STATE && ! -L $STATE &&
+     -d $EVIDENCE && ! -L $EVIDENCE && -f $RUN/.verify-run && ! -L $RUN/.verify-run ]] &&
+    identity=$(stat -f '%d:%i' "$RUN" "$STATE" "$EVIDENCE") &&
     [[ $(cat "$RUN/.verify-run") = "$RUN $EVIDENCE $identity" ]]
 }
 iso() {
@@ -44,7 +45,7 @@ launch() {
   EVIDENCE=${EVIDENCE:A} STATE=$RUN/state
   [[ $EVIDENCE/ != "$REPO/"* && $EVIDENCE/ != "$RUN/"* ]] &&
     mkdir -p "$EVIDENCE" && mkdir "$STATE" "$RUN"/{app,home,tmp} &&
-    print -r -- "$RUN $EVIDENCE $(stat -f '%d:%i' "$RUN" "$STATE")" > "$RUN/.verify-run" && owned || return 1
+    print -r -- "$RUN $EVIDENCE $(stat -f '%d:%i' "$RUN" "$STATE" "$EVIDENCE")" > "$RUN/.verify-run" && owned || return 1
   printf 'RUN=%q STATE=%q EVIDENCE=%q\n' "$RUN" "$STATE" "$EVIDENCE"
   files > "$RUN/files" && tar -cf "$RUN/copy.tar" --null -T "$RUN/files" && tar -xf "$RUN/copy.tar" -C "$RUN/app" &&
     (cd "$RUN/app" && [[ -z $(find . -type l 2>&1) ]] && xargs -0 shasum < "$RUN/files" > "$RUN/sums" &&
@@ -119,10 +120,15 @@ Even after an interruption, use the printed assignments and this block in the re
 
 ```sh
 list_owned() {
-  local procs dirs executables
+  local procs dirs executables live=
+  if [[ -e $RUN/app.pid || -n $APP ]]; then
+    [[ -f $RUN/app.pid && ! -L $RUN/app.pid ]] && live=$(cat "$RUN/app.pid") || return 1
+    [[ -n $live && $live != *[^0-9]* && $live != 0* && ${APP:-$live} = "$live" ]] || return 1
+    builtin kill -0 "$live" 2>/dev/null || live=
+  fi
   procs=$(ps -axww -o pid=,lstart=,command=) && dirs=$(lsof -a -u "$(id -u)" -d cwd -Fpn) || return 1
   executables=$(ps -axww -o pid=,comm=) || return 1
-  awk -v root="$RUN/" -v me="$$" '
+  awk -v root="$RUN/" -v me="$$" -v live="$live" '
     FILENAME==ARGV[1] {
       if ($1==me) inspected=1
       if ($0 ~ /\/(Google Chrome|Chromium|chrome|chrome-headless-shell)( Helper.*)?$/) browser[$1]=1
@@ -133,15 +139,24 @@ list_owned() {
       if (index(substr($0,2) "/",root)==1) ours[pid]=1
     } next }
     $1==me { shell=1; next }
-    index($7,root)==1 || ($7 ~ /(^|\/)node$/ && index($8,root)==1) || (browser[$1] && index($0," --user-data-dir=" root "tmp/")) {print; next}
-    ours[$1] { if ($7 ~ /(^|\/)(node|workerd|pnpm|npm|esbuild|vite|portless)$/) print; else unknown=1 }
-    END {if (!inspected || !shell || !cwd || unknown) exit 1}' <(printf '%s\n' "$executables") <(printf '%s\n' "$dirs") <(printf '%s\n' "$procs")
+    {
+      node = $7 ~ /(^|\/)node$/
+      app = node && index($8,root "app/node_modules/")==1
+      wrapper = app && $8 ~ /\/portless\/dist\/cli.js$/ && $9=="run" && /vite dev -c test\/verify\/vite.config.ts/
+      if ($1==live && ours[$1] && wrapper) found=1
+    }
+    wrapper || (app && $8 ~ /\/portless\/dist\/cli.js$/ && $9=="proxy") ||
+      (app && $8 ~ /\/vite\/bin\/vite.js$/ && /dev -c test\/verify\/vite.config.ts/) ||
+      (index($7,root "app/node_modules/")==1 && $7 ~ /\/workerd$/ && $8=="serve") ||
+      (node && index($8,root "cli/node_modules/")==1) ||
+      (browser[$1] && index($0," --user-data-dir=" root "tmp/")) {print; next}
+    ours[$1] {unknown=1}
+    END {if (!inspected || !shell || !cwd || unknown || (live && !found)) exit 1}' <(printf '%s\n' "$executables") <(printf '%s\n' "$dirs") <(printf '%s\n' "$procs")
 }
 clean_up() {
   local rows sig pid now i rest
   CHECKED=
   owned && [[ -d $EVIDENCE && $EVIDENCE/ != "$RUN/"* ]] || return 1
-  [[ -z $APP || ( -f $RUN/app.pid && $APP = "$(cat "$RUN/app.pid")" ) ]] || return 1
   for i in {1..20}; do
     owned && rows=$(list_owned) || return 1
     if [[ -z $rows ]]; then
@@ -152,6 +167,7 @@ clean_up() {
     if (( i >= 10 )); then sig=KILL; fi
     while read -r pid rest; do
       now=$(ps -ww -p "$pid" -o pid=,lstart=,command=) || continue
+      owned || return 1
       grep -Fxq "$now" <<< "$rows" && kill -"$sig" "$pid"
     done <<< "$rows"
     sleep 0.3
