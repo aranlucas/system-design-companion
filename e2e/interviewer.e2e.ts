@@ -191,6 +191,10 @@ test("the interviewer is usable from the mobile canvas menu", async ({ app, scre
   await app.screenshot("mobile-interviewer");
 });
 
+// PartySocket waits 3 s before the first retry and 3.9 s before the second.
+// Advance the page timers, then observe the actual socket and canvas updates.
+const FIRST_RETRY_MS = 3_000;
+
 // Real canvas reconciliation and socket reconnect; the server snapshot is controlled.
 test("reliability regression: reconnect resends the equal-version local winner", async ({
   app,
@@ -237,7 +241,10 @@ test("reliability regression: reconnect resends the equal-version local winner",
     .toBe(true);
   workspace.remoteElements = [{ ...local, x: local.x + 200, versionNonce: local.versionNonce + 1 }];
   const before = workspace.elements.length;
+  await live.page().clock.install();
   await workspace.disconnect();
+  await expect(screen.getByText("Offline, reconnecting…", { exact: false })).toBeVisible();
+  await live.page().clock.runFor(FIRST_RETRY_MS);
   await expect.poll(() => workspace.connections).toBe(2);
   await expect
     .poll(
@@ -404,10 +411,12 @@ for (const { code, reason, status } of recoverableCloses) {
   }) => {
     await app.open("/d/practice");
     await expect.poll(() => workspace.connections).toBe(1);
+    await live.page().clock.install();
     await workspace.disconnect(code, reason);
     await expect(screen.getByText(status, { exact: false })).toBeVisible();
     await app.screenshot(`close-${code}`);
     await expect(screen.getByText("no longer available", { exact: false })).toHaveCount(0);
+    await live.page().clock.runFor(FIRST_RETRY_MS);
     await expect.poll(() => workspace.connections, { timeout: 10_000 }).toBe(2);
   });
 }
@@ -520,7 +529,8 @@ test("a full board offers a local copy until the room saves the changes", async 
 
   const before = workspace.connections;
 
-  // Stop right after the sync, before the 60 ms send timer.
+  // Keep the final 500 ms step so the test can stop after sync and before the 60 ms send timer.
+  await page().clock.runFor(FIRST_RETRY_MS - 500);
   await expect
     .poll(async () => {
       if (workspace.connections === before) {
@@ -541,6 +551,7 @@ test("a full board offers a local copy until the room saves the changes", async 
 
   workspace.full = false;
   await page().clock.resume();
+  await page().clock.runFor(4_000);
   await expect
     .poll(savedIds, { timeout: 15_000 })
     .toEqual(expect.arrayContaining([rectangle, ellipse, "local-image"]));
@@ -579,6 +590,7 @@ async function holdClock() {
 /** Runs the held clock until the tab has reconnected and resent its edits. */
 async function reconnect(connections: () => number) {
   const before = connections();
+  await live.page().clock.runFor(FIRST_RETRY_MS - 500);
   await expect
     .poll(async () => {
       await live.page().clock.runFor(500);
