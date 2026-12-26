@@ -27,7 +27,7 @@ page "await page.getByRole('button', { name: 'Rename diagram' }).click(); await 
 page "await page.goto('$URL/')"; see "getByRole('link', { name: 'Renamed' })"; see "getByRole('link', { name: 'Verify board' })"
 pw screenshot --filename=library.png > /dev/null
 # Bob asks for his list: 0 boards.
-curl -s -b $EVIDENCE/bob.jar $URL/api/diagrams | jq '.items | length'
+BOARDS=$(request -fsS -b "$EVIDENCE/bob.jar" "$URL/api/diagrams") && jq -se 'select(length == 1 and .[0].items == []) | .[0].items | length' <<< "$BOARDS"
 # Click Delete but cancel: the row stays.
 pw click "getByRole('button', { name: 'Delete Renamed' })" | grep dialog; pw dialog-dismiss > /dev/null
 sql "SELECT name FROM diagrams WHERE id = '$SCRATCH'"
@@ -35,10 +35,10 @@ sql "SELECT name FROM diagrams WHERE id = '$SCRATCH'"
 pw click "getByRole('button', { name: 'Delete Renamed' })" > /dev/null; pw dialog-accept > /dev/null
 page "await page.getByRole('link', { name: 'Renamed' }).waitFor({ state: 'detached' })"
 sql "SELECT count(*) FROM diagrams WHERE id = '$SCRATCH'"
-curl -s -o /dev/null -w '%{http_code}\n' -b $EVIDENCE/alice.jar $URL/d/$SCRATCH
+request -s -o /dev/null -w '%{http_code}\n' -b $EVIDENCE/alice.jar $URL/d/$SCRATCH
 # Sign out: the sign-in link is back and the API refuses the list with 401.
 page "await page.getByRole('button', { name: 'Sign out' }).click()"; see "getByRole('link', { name: 'Sign in' })"
-curl -s -o /dev/null -w '%{http_code}\n' $URL/api/diagrams
+request -s -o /dev/null -w '%{http_code}\n' $URL/api/diagrams
 ```
 
 ## Gotchas
