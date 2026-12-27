@@ -32,7 +32,7 @@ export async function startInterview(request: Request, env: Env, diagramId: stri
 
   await takeBudget(env, `interview:${diagramId}`, 10);
 
-  const response = await fetch("https://zerorouter.fly.dev/v1/live/sessions", {
+  const response = await fetch("https://router.lucasarango.space/v1/live/sessions", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${env.ZEROROUTER_API_KEY}`,
