@@ -12,17 +12,21 @@
   <a href="https://github.com/aranlucas/system-design-chatgpt/actions/workflows/ci.yml"><img src="https://github.com/aranlucas/system-design-chatgpt/actions/workflows/ci.yml/badge.svg" alt="Checks" /></a>
 </p>
 
+[Open System Design for ChatGPT](https://design-mcp.lucasarango.space/)
+
 System Design for ChatGPT is a collaborative Excalidraw canvas with a ChatGPT
 sidebar app and conversation panel. You and your agent work on the same diagram:
 the agent sees components and connections, edits them through MCP, and can discuss
 trade-offs against the system design rubric.
 
+![Two cursors sketch a service diagram on a shared whiteboard.](public/cover.jpg)
+
 Sign in, create a diagram, connect your agent to the deployment's `/mcp` endpoint, and
 say “join” with your diagram URL:
 
 ```sh
-claude mcp add --transport http system-design https://design.example.com/mcp
-codex mcp add system-design --url https://design.example.com/mcp
+claude mcp add --transport http system-design https://design-mcp.lucasarango.space/mcp
+codex mcp add system-design --url https://design-mcp.lucasarango.space/mcp
 ```
 
 Only the signed-in owner can view or edit a board. Old share links grant no access.
@@ -55,11 +59,11 @@ and KV resources for production and preview with `pnpm exec cf`, replace the IDs
 names there, and apply `migrations/` to each D1. Never point previews at production.
 
 For each environment, create a separate confidential web client at
-[Auth operator](https://auth.aranlucas.workers.dev/account/operator) with the
+[Auth operator](https://auth.lucasarango.space/account/operator) with the
 `authorization_code` grant, `client_secret_basic`, PKCE S256 and scopes
 `openid profile email`. Register its exact HTTPS callback, never a wildcard or loopback URL:
 
-- Production: `https://system-design-chatgpt.aranlucas.workers.dev/api/auth/callback/sidequest`
+- Production: `https://design-mcp.lucasarango.space/api/auth/callback/sidequest`
 - Preview: `https://design-preview.example.com/api/auth/callback/sidequest`
 - Development: `https://design-dev.example.com/api/auth/callback/sidequest`
 
