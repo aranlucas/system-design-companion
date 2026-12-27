@@ -43,7 +43,7 @@ describe("GPT-Live signaling", () => {
     expect(await response.json()).toEqual({ type: "answer", sdp: "v=0\r\n" });
     expect(upstream).toHaveBeenCalledTimes(1);
     const [url, init] = upstream.mock.calls[0];
-    expect(url).toBe("https://zerorouter.fly.dev/v1/live/sessions");
+    expect(url).toBe("https://router.lucasarango.space/v1/live/sessions");
     expect(init?.method).toBe("POST");
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-gateway-key");
     expect(init?.body).toContain('"model":"gpt-live-latest"');

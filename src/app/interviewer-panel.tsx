@@ -172,7 +172,11 @@ export function InterviewerPanel({ api, id, loaded, offline }: InterviewerPanelP
           Practice aloud with GPT-Live. Starting shares your microphone and canvas summaries with
           the interviewer.
         </p>
-        <a href="https://zerorouter.fly.dev/dashboard/#/requests" target="_blank" rel="noreferrer">
+        <a
+          href="https://router.lucasarango.space/dashboard/#/requests"
+          target="_blank"
+          rel="noreferrer"
+        >
           ZeroRouter request activity
         </a>
         {/* The adjacent transcript supplies live captions for the remote audio. */}
