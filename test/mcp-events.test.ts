@@ -305,7 +305,6 @@ describe("public MCP tool metadata", () => {
     });
     expect(opener["_meta"]?.["openai/ui"]).toEqual({
       entrypoints: [{ type: "global" }, { type: "thread" }],
-      preferredModelDisplayMode: "fullscreen",
     });
   });
   it("launches without required arguments and scopes the chooser to the signed-in owner", async () => {
