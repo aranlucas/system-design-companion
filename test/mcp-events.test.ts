@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import { activeSocket, editorIdentity, redeemTicket } from "@/worker/editor-access.ts";
+import { WORKSPACE_URI } from "@/worker/view.ts";
+import { strictFake } from "@test/helpers/strict-fake.ts";
 import { promiseResult } from "@/shared/promise-result.ts";
 import { requiredTestValue } from "@test/helpers/required-test-value.ts";
 import {
@@ -96,6 +100,39 @@ type ListedTool = {
 
 type ToolsListResult = { tools: ListedTool[] };
 
+const toolsMetadataSchema = toolsListSchema.extend({
+  tools: z.array(
+    z.looseObject({
+      name: z.string(),
+      _meta: z.record(z.string(), z.json()).optional(),
+      outputSchema: z.record(z.string(), z.json()).optional(),
+    }),
+  ),
+});
+
+const readResourceSchema = z.object({
+  contents: z.array(
+    z.object({
+      uri: z.string(),
+      mimeType: z.string(),
+      text: z.string(),
+      _meta: z.record(z.string(), z.json()),
+    }),
+  ),
+});
+
+const workspaceResultSchema = z.object({
+  structuredContent: z
+    .object({
+      diagrams: z.array(z.object({ name: z.string(), diagram: z.string() })),
+      nextCursor: z.string().nullable(),
+      activeDiagram: z.string().optional(),
+      activeName: z.string().optional(),
+    })
+    .optional(),
+  isError: z.boolean().optional(),
+});
+
 /** One entry of the events/list catalog. */
 type ListedEvent = {
   name: string;
@@ -191,7 +228,7 @@ async function rpc(method: string, params: Record<string, JsonInput>, principal 
   });
 
   // SEP-3415 routes events/* by name, so conforming clients mirror params.name in Mcp-Name.
-  const requestName = z.string().safeParse(params.name);
+  const requestName = z.string().safeParse(params.name ?? params.uri);
 
   if (requestName.success) {
     headers.set("mcp-name", requestName.data);
@@ -255,6 +292,88 @@ async function newDiagram(name = "Board") {
 }
 
 describe("public MCP tool metadata", () => {
+  it("registers sidebar and conversation entrypoints in the Extensions wire metadata", async () => {
+    expect(WORKSPACE_URI).toBe("ui://system-design-canvas/workspace-v2.html");
+    const { result } = await rpcParsed(toolsMetadataSchema, "tools/list", {});
+
+    const opener = requiredTestValue(
+      requiredTestValue(result).tools.find((tool) => tool.name === "open_canvas"),
+    );
+
+    expect(opener["_meta"]).toMatchObject({
+      ui: { resourceUri: WORKSPACE_URI, visibility: ["app"] },
+    });
+    expect(opener["_meta"]?.["openai/ui"]).toEqual({
+      entrypoints: [{ type: "global" }, { type: "thread" }],
+      preferredModelDisplayMode: "fullscreen",
+    });
+  });
+  it("launches without required arguments and scopes the chooser to the signed-in owner", async () => {
+    const mine = await createDiagram(env.env, "Mine", undefined, testPrincipal().userId);
+    await createDiagram(env.env, "Another user's board", undefined, "auth%3A2");
+
+    const reply = await rpcParsed(workspaceResultSchema, "tools/call", {
+      name: "open_canvas",
+      arguments: {},
+    });
+
+    expect(reply.error).toBeUndefined();
+    expect(reply.result?.isError).not.toBe(true);
+    expect(reply.result?.structuredContent?.diagrams).toHaveLength(1);
+    expect(reply.result?.structuredContent?.diagrams[0]).toMatchObject({ name: "Mine" });
+    expect(reply.result?.structuredContent?.diagrams[0].diagram).toBe(
+      `https://design.example/d/${mine.id}`,
+    );
+  });
+  it("accepts an owned board and rejects revoked links and invalid pagination", async () => {
+    const board = await newDiagram("Shared");
+
+    const reply = await rpcParsed(workspaceResultSchema, "tools/call", {
+      name: "open_canvas",
+      arguments: { diagram: board.link + "?k=legacy" },
+    });
+
+    expect(reply.result?.structuredContent?.activeDiagram).toBe(board.link);
+    expect(reply.result?.structuredContent?.activeName).toBe("Shared");
+
+    const invalid = await rpcParsed(workspaceResultSchema, "tools/call", {
+      name: "list_diagrams",
+      arguments: { cursor: "invalid" },
+    });
+
+    expect(invalid.result?.isError).toBe(true);
+    env.db.write("DELETE FROM diagrams WHERE id = ?", board.id);
+
+    const revoked = await rpcParsed(workspaceResultSchema, "tools/call", {
+      name: "open_canvas",
+      arguments: { diagram: board.link + "?k=legacy" },
+    });
+
+    expect(revoked.result?.isError).toBe(true);
+  });
+  it("serves a fullscreen workspace with only this deployment allowed as a nested editor", async () => {
+    const assetFetch = vi
+      .fn()
+      .mockResolvedValue(new Response('<meta name="mcp-view"><b>__ORIGIN__</b>'));
+
+    env.env.ASSETS = strictFake<Fetcher>({ fetch: assetFetch });
+
+    const { result } = await rpcParsed(readResourceSchema, "resources/read", {
+      uri: WORKSPACE_URI,
+    });
+
+    const resource = requiredTestValue(result).contents[0];
+    expect(resource["_meta"]).toMatchObject({
+      ui: { csp: { frameDomains: ["https://design.example"] } },
+    });
+    expect(resource["_meta"]["openai/ui"]).toEqual({
+      availableDisplayModes: ["fullscreen"],
+      preferredDisplayMode: "fullscreen",
+    });
+    expect(assetFetch).toHaveBeenCalledWith(
+      expect.objectContaining({ url: "https://design.example/mcp-workspace.html" }),
+    );
+  });
   it("advertises explicit safety hints for every tool, including the app-only view", async () => {
     const reply = await rpcTools("tools/list", {});
     expect(reply.error).toBeUndefined();
@@ -880,4 +999,32 @@ describe("webhook delivery lifecycle", () => {
     await ctx.drain();
     expect(receiver.fetch).toHaveBeenCalledTimes(2); // challenge + one delivery attempt
   });
+});
+
+it("binds a single-use editor ticket to its owner, board and live write grant", async () => {
+  env.db.sql.exec(readFileSync("migrations/0002-editor.sql", "utf8"));
+  const board = await newDiagram();
+  const other = await newDiagram();
+  const params = { name: "editor_ticket", arguments: { diagram: board.link } };
+  const denied = await rpc("tools/call", params, testPrincipal({ userId: "auth%3A2" }));
+  expect(denied.result?.isError).toBe(true);
+  const reply = await rpc("tools/call", params);
+
+  const {
+    _meta: { ticket },
+  } = z.object({ _meta: z.object({ ticket: z.uuid() }) }).parse(reply.result);
+
+  expect(JSON.stringify(reply.result?.content)).not.toContain(ticket);
+  const origin = "https://design.example";
+  const redeem = (id: string) => redeemTicket(env.env, id, ticket, origin);
+  expect((await redeem(other.id)).status).toBe(403);
+  const session = await redeem(board.id);
+  expect(session.status).toBe(204);
+  expect((await redeem(board.id)).status).toBe(403);
+  const cookie = requiredTestValue(session.headers.get("Set-Cookie")).split(";")[0];
+  const request = new Request(board.link, { headers: { cookie } });
+  const access = requiredTestValue(await editorIdentity(request, env.env, board.id));
+  expect(await activeSocket(env.env, board.id, access)).toBe(true);
+  env.kv.values.clear();
+  expect(await activeSocket(env.env, board.id, access)).toBe(false);
 });

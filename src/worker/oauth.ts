@@ -355,6 +355,7 @@ export async function eventAuthorizationActive(
   userId: string,
   authorizationId: string,
   resource: string,
+  requireWrite = false,
 ): Promise<boolean> {
   if (!sharedAuthOwner(userId)) {
     return false;
@@ -373,6 +374,7 @@ export async function eventAuthorizationActive(
           z.object({ authorizationId: z.string() }).safeParse(grant.metadata).data
             ?.authorizationId === authorizationId &&
           grant.scope.includes("mcp:read") &&
+          (!requireWrite || grant.scope.includes("mcp:write")) &&
           (grant.resource === resource ||
             (Array.isArray(grant.resource) && grant.resource.includes(resource))) &&
           (!grant.expiresAt || grant.expiresAt > Date.now() / 1000),

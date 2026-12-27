@@ -54,8 +54,19 @@ Set these as Worker secrets per environment:
 
 ## Deploy (Cloudflare)
 
-The checked-in resource IDs belong to the existing deployment. For your own, create D1, R2 and KV resources with `pnpm exec cf`, update `cloudflare.config.ts` (previews need separate ones, in its `ctx.isPreview` branch), and apply `migrations/0001_better_auth.sql` once to each D1 database before enabling the Worker. Then run `pnpm run deploy`.
+The checked-in resource IDs belong to the existing deployment. For your own, create D1, R2 and KV resources with `pnpm exec cf`, update `cloudflare.config.ts` (previews need separate ones, in its `ctx.isPreview` branch), and apply `migrations/0001_better_auth.sql` and `migrations/0002-editor.sql` in order once to each D1 database before enabling the Worker. Then run `pnpm run deploy`.
 
 ## Access
 
 Each board has one owner, and public share links no longer grant access. Unowned legacy boards stay inaccessible until the operator verifies the owner independently and assigns them in `diagram_owners`. Never use an old URL as proof of ownership. Webhook events are best-effort with no replay.
+
+## ChatGPT workspace
+
+The ChatGPT sidebar and conversation panel use this same Worker, diagram library and editor. The integration comes from `aranlucas/system-design-chatgpt` at `40c9260`. Run `pnpm build:view` to produce the inline preview and fullscreen workspace. Use the same `/mcp` URL as other clients and authorize read and write access for editing. Select a diagram in the workspace, then use **Use selection in chat** from the canvas menu to attach selected elements.
+
+### Rolling out an existing installation
+
+1. Apply [the editor migration](migrations/0002-editor.sql) to the Companion preview D1 database before deploying the preview. It adds a table for one-time tickets and short-lived editor sessions. It leaves board ownership and browser sessions unchanged.
+2. Verify the preview in a hosted ChatGPT development connector. Check the owner-only chooser, embedded editing, selection, reopening after expiry and revocation. Verify the standalone voice interviewer separately.
+3. The old design-mcp deployment has separate D1, R2, OAuth KV and Durable Object storage. Keep it available until its owners, boards, snapshots and attachments have been inventoried, backed up and reconciled. Copying D1 alone will omit scenes. Avoid redirecting existing OAuth traffic or forwarding tokens across origins.
+4. After validation, apply the editor migration to Companion production before deploying. Reconnect clients against the Companion origin. Keep the previous deployment available for rollback and verify old links and board access before retirement.

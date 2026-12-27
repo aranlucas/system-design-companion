@@ -51,6 +51,7 @@
   ],
   "ignorePatterns": [
     "public/mcp-view.html",
+    "public/mcp-workspace.html",
     ".agent/**",
     ".agents/**",
     ".claude/**",

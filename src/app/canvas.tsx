@@ -1,3 +1,4 @@
+import { embeddedHostOrigin, isEmbeddedHostMessage } from "../shared/embedded-canvas.ts";
 import { isApiFailure } from "./validation.ts";
 import { z } from "zod/mini";
 import { errorMessage } from "../shared/errors.ts";
@@ -227,6 +228,56 @@ function useCanvasActions(
   return { loadLibrary, open, openRename, tidy, shareLink, copy };
 }
 
+function useEmbeddedCanvas(api: ExcalidrawImperativeAPI | null) {
+  const embeddedOrigin = embeddedHostOrigin(location.search);
+  useEffect(() => {
+    if (!embeddedOrigin || !api) {
+      return;
+    }
+
+    const receiveTheme = (event: MessageEvent<unknown>) => {
+      if (
+        event.source !== window.parent ||
+        event.origin !== embeddedOrigin ||
+        !isEmbeddedHostMessage(event.data)
+      ) {
+        return;
+      }
+
+      api.updateScene({ appState: { theme: event.data.theme } });
+    };
+
+    window.addEventListener("message", receiveTheme);
+    window.parent.postMessage({ type: "system-design.ready" }, embeddedOrigin);
+
+    return () => window.removeEventListener("message", receiveTheme);
+  }, [api, embeddedOrigin]);
+
+  const openAllDiagrams = () => {
+    if (embeddedOrigin) {
+      window.parent.postMessage({ type: "system-design.library" }, embeddedOrigin);
+    } else {
+      location.assign("/");
+    }
+  };
+
+  const attachSelection = () => {
+    if (!embeddedOrigin || !api) {
+      return;
+    }
+
+    const { selectedElementIds: selection } = api.getAppState();
+    const selectedElementIds = Object.keys(selection).filter((elementId) => selection[elementId]);
+
+    window.parent.postMessage(
+      { type: "system-design.context", selectedElementIds },
+      embeddedOrigin,
+    );
+  };
+
+  return { embeddedOrigin, openAllDiagrams, attachSelection };
+}
+
 export function Canvas({ id }: CanvasProps) {
   const [interviewerOpened, setInterviewerOpened] = useState(false);
   const { notice, flash } = useCanvasNotice();
@@ -247,6 +298,8 @@ export function Canvas({ id }: CanvasProps) {
     sendPresence,
     onPointerUpdate,
   } = useCanvasRoom(id, flash);
+
+  const { embeddedOrigin, openAllDiagrams, attachSelection } = useEmbeddedCanvas(api);
 
   const { loadLibrary, open, openRename, tidy, shareLink, copy } = useCanvasActions(
     id,
@@ -361,7 +414,14 @@ export function Canvas({ id }: CanvasProps) {
             </MainMenu.Item>
             <MainMenu.Item onSelect={() => open("versions")}>Versions</MainMenu.Item>
             <MainMenu.Item onSelect={() => open("share")}>Connect agent</MainMenu.Item>
-            <MainMenu.ItemLink href="/">All diagrams</MainMenu.ItemLink>
+            {embeddedOrigin && (
+              <MainMenu.Item onSelect={attachSelection}>Use selection in chat</MainMenu.Item>
+            )}
+            {embeddedOrigin ? (
+              <MainMenu.Item onSelect={openAllDiagrams}>All diagrams</MainMenu.Item>
+            ) : (
+              <MainMenu.ItemLink href="/">All diagrams</MainMenu.ItemLink>
+            )}
           </MainMenu.Group>
           <MainMenu.Separator />
           <MainMenu.DefaultItems.CommandPalette className="highlighted" />
@@ -428,9 +488,15 @@ export function Canvas({ id }: CanvasProps) {
                 <WelcomeScreen.Center.MenuItem icon={libraryIcon} onSelect={() => open("library")}>
                   Component library
                 </WelcomeScreen.Center.MenuItem>
-                <WelcomeScreen.Center.MenuItemLink href="/">
-                  All diagrams
-                </WelcomeScreen.Center.MenuItemLink>
+                {embeddedOrigin ? (
+                  <WelcomeScreen.Center.MenuItem onSelect={openAllDiagrams}>
+                    All diagrams
+                  </WelcomeScreen.Center.MenuItem>
+                ) : (
+                  <WelcomeScreen.Center.MenuItemLink href="/">
+                    All diagrams
+                  </WelcomeScreen.Center.MenuItemLink>
+                )}
                 <WelcomeScreen.Center.MenuItemHelp />
               </WelcomeScreen.Center.Menu>
             </WelcomeScreen.Center>

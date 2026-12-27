@@ -10,7 +10,7 @@
     "test": "vitest run",
     "dev": "pnpm build:view && varlock run --inject vars -- portless run vite dev",
     "build": "pnpm build:view && vite build",
-    "build:view": "vite build --config vite.views.config.ts",
+    "build:view": "vite build --config vite.views.config.ts && vite build --config vite.views.config.ts --mode workspace",
     "deploy": "pnpm build && cf deploy --prebuilt",
     "lint": "oxlint --max-warnings 0",
     "format": "oxfmt .",
