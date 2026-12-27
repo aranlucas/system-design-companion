@@ -5,10 +5,7 @@ import { storedElementsSchema } from "../shared/schemas.ts";
 const serverCapabilities = { tools: {}, prompts: {}, resources: {}, events: {} };
 
 import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
-import type {
-  OpenAIUiResourceMetadata,
-  OpenAIUiToolMetadata,
-} from "../shared/openai-extensions.ts";
+import { OpenAIUiResourceMetadataSchema, OpenAIUiToolMetadataSchema } from "@openai/mcp-extensions";
 import {
   createMcpHandler,
   McpServer,
@@ -348,7 +345,6 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
         "openai/widgetAccessible": true,
         "openai/toolInvocation/invoking": "Reading the diagram…",
         "openai/toolInvocation/invoked": "Diagram ready",
-        "openai/ui": { preferredModelDisplayMode: "inline" } satisfies OpenAIUiToolMetadata,
       },
       description:
         "Read the canvas. format=graph (default): frames, nodes, edges (arrows resolved to node labels; inferred=true if the arrow only touches a node), standalone notes, and unstructured sketches. selected=true marks the user's current selection. format=raw: Excalidraw elements.",
@@ -415,10 +411,10 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
             "openai/widgetDescription":
               "Preview of the shared system design diagram. Refresh it, view it full screen, or open the collaborative canvas.",
             "openai/widgetPrefersBorder": true,
-            "openai/ui": {
+            "openai/ui": OpenAIUiResourceMetadataSchema.parse({
               availableDisplayModes: ["inline", "fullscreen"],
               preferredDisplayMode: "inline",
-            } satisfies OpenAIUiResourceMetadata,
+            }),
             "openai/widgetCSP": {
               connect_domains: [],
               resource_domains: [origin],
@@ -479,10 +475,9 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
       _meta: {
         ui: { resourceUri: WORKSPACE_URI, visibility: ["app"] },
-        "openai/ui": {
+        "openai/ui": OpenAIUiToolMetadataSchema.parse({
           entrypoints: [{ type: "global" }, { type: "thread" }],
-          preferredModelDisplayMode: "fullscreen",
-        } satisfies OpenAIUiToolMetadata,
+        }),
       },
     },
     async ({ diagram, cursor }: OpenCanvasArgs) => {
@@ -534,10 +529,10 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
           text: await viewHtml(env, origin, "workspace"),
           _meta: {
             ui: { prefersBorder: false, csp: { frameDomains: [origin] } },
-            "openai/ui": {
+            "openai/ui": OpenAIUiResourceMetadataSchema.parse({
               availableDisplayModes: ["fullscreen"],
               preferredDisplayMode: "fullscreen",
-            } satisfies OpenAIUiResourceMetadata,
+            }),
             "openai/widgetDescription": "Choose a diagram and edit it live with ChatGPT.",
           },
         },
