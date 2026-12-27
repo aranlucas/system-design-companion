@@ -1,12 +1,14 @@
+import { editorTicket } from "./editor-access.ts";
+import { workspaceLibrarySchema } from "../shared/workspace-library.ts";
 import { storedElementsSchema } from "../shared/schemas.ts";
 
 const serverCapabilities = { tools: {}, prompts: {}, resources: {}, events: {} };
 
-import {
-  RESOURCE_MIME_TYPE,
-  registerAppResource,
-  registerAppTool,
-} from "@modelcontextprotocol/ext-apps/server";
+import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
+import type {
+  OpenAIUiResourceMetadata,
+  OpenAIUiToolMetadata,
+} from "../shared/openai-extensions.ts";
 import {
   createMcpHandler,
   McpServer,
@@ -22,6 +24,8 @@ import { RUBRIC } from "./rubric.ts";
 import {
   createDiagram,
   listTemplates,
+  listDiagrams,
+  parseDiagramCursor,
   parseLink,
   room,
   saveAsTemplate,
@@ -29,7 +33,7 @@ import {
   ownedDiagram,
 } from "./store.ts";
 import { MAX_PATCH_OPS, takeBudget } from "./request-limits.ts";
-import { VIEW_URI, viewHtml } from "./view.ts";
+import { VIEW_URI, WORKSPACE_URI, viewHtml } from "./view.ts";
 import { HTTPException } from "hono/http-exception";
 
 export async function handleMcp(request: Request, env: Env, principal: McpPrincipal) {
@@ -63,6 +67,10 @@ export async function handleMcp(request: Request, env: Env, principal: McpPrinci
 }
 
 /** Tool and prompt arguments, as their input schemas validate them. */
+type OpenCanvasArgs = { diagram?: string; cursor?: string };
+
+type LibraryArgs = { cursor?: string };
+
 type DiagramArgs = { diagram: string };
 
 type CreateDiagramArgs = { name: string; template?: string };
@@ -328,14 +336,20 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
   );
 
   // ---------- perception ----------
-
   // Hosts that support MCP Apps (Claude Desktop/web, ChatGPT, VS Code…) render VIEW_URI next to
   // this tool's result; others just get the text. The view fetches pixels via render_scene.
-  registerAppTool(
-    server,
+  // Extensions entrypoints are protocol metadata on the MCP v2 transport.
+  server.registerTool(
     "get_scene",
     {
-      _meta: { ui: { resourceUri: VIEW_URI } },
+      _meta: {
+        ui: { resourceUri: VIEW_URI },
+        "openai/outputTemplate": VIEW_URI,
+        "openai/widgetAccessible": true,
+        "openai/toolInvocation/invoking": "Reading the diagram…",
+        "openai/toolInvocation/invoked": "Diagram ready",
+        "openai/ui": { preferredModelDisplayMode: "inline" } satisfies OpenAIUiToolMetadata,
+      },
       description:
         "Read the canvas. format=graph (default): frames, nodes, edges (arrows resolved to node labels; inferred=true if the arrow only touches a node), standalone notes, and unstructured sketches. selected=true marks the user's current selection. format=raw: Excalidraw elements.",
       inputSchema: z.object({ diagram: diagramArg, format: z.enum(["graph", "raw"]).optional() }),
@@ -358,14 +372,22 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
       };
     },
   );
-
-  registerAppTool(
-    server,
+  server.registerTool(
     "render_scene",
     {
-      _meta: { ui: { resourceUri: VIEW_URI, visibility: ["app"] } },
+      _meta: {
+        ui: { resourceUri: VIEW_URI, visibility: ["app"] },
+        "openai/outputTemplate": VIEW_URI,
+        "openai/widgetAccessible": true,
+        "openai/visibility": "private",
+      },
       description: "Elements to draw in the diagram view (called by the view, not the model).",
       inputSchema: z.object({ diagram: diagramArg }),
+      outputSchema: z.object({
+        name: z.string(),
+        url: z.string(),
+        elements: z.array(z.record(z.string(), z.unknown())),
+      }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
     async ({ diagram }: DiagramArgs) => {
@@ -374,28 +396,154 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
 
       return {
         content: [{ type: "text" as const, text: `${elements.length} elements` }],
-        structuredContent: { name: d.name, url: diagram, elements },
+        structuredContent: { name: d.name, url: diagramUrl(origin, d.id), elements },
       };
     },
   );
-
-  registerAppResource(
-    server,
+  server.registerResource(
     "Diagram view",
     VIEW_URI,
-    { description: "Hand-drawn picture of the shared canvas" },
+    { description: "Hand-drawn picture of the shared canvas", mimeType: RESOURCE_MIME_TYPE },
     async () => ({
       contents: [
         {
           uri: VIEW_URI,
           mimeType: RESOURCE_MIME_TYPE,
           text: await viewHtml(env, origin),
-          _meta: { ui: { prefersBorder: true, csp: { resourceDomains: [origin] } } },
+          _meta: {
+            ui: { prefersBorder: true, csp: { resourceDomains: [origin] } },
+            "openai/widgetDescription":
+              "Preview of the shared system design diagram. Refresh it, view it full screen, or open the collaborative canvas.",
+            "openai/widgetPrefersBorder": true,
+            "openai/ui": {
+              availableDisplayModes: ["inline", "fullscreen"],
+              preferredDisplayMode: "inline",
+            } satisfies OpenAIUiResourceMetadata,
+            "openai/widgetCSP": {
+              connect_domains: [],
+              resource_domains: [origin],
+              redirect_domains: [origin],
+            },
+          },
         },
       ],
     }),
   );
 
+  async function library(cursor?: string) {
+    const boundary = cursor ? parseDiagramCursor(cursor) : undefined;
+
+    if (cursor && !boundary) {
+      throw new Error("Invalid diagram library cursor.");
+    }
+
+    const page = await listDiagrams(env, 50, boundary ?? undefined, principal.userId);
+
+    return {
+      diagrams: page.items.map((item) => ({
+        name: item.name,
+        diagram: diagramUrl(origin, item.id),
+      })),
+      nextCursor: page.nextCursor,
+    };
+  }
+
+  server.registerTool(
+    "editor_ticket",
+    {
+      description: "Start an owner-only editor session for this diagram.",
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      scopeChallenge: requireScopes("mcp:read", "mcp:write"),
+      inputSchema: z.object({ diagram: diagramArg }),
+      _meta: {
+        ui: { visibility: ["app"] },
+        "openai/visibility": "private",
+        "openai/widgetAccessible": true,
+      },
+    },
+    async ({ diagram }: DiagramArgs) => {
+      const selected = await pick(diagram);
+      const ticket = await editorTicket(env, selected.id, principal);
+
+      return { content: [], _meta: { ticket } };
+    },
+  );
+  server.registerTool(
+    "open_canvas",
+    {
+      title: "System Design",
+      description: "Open the system design workspace and choose one of your diagrams.",
+      icons: [{ src: `${origin}/icons/system-design-128.png`, mimeType: "image/png" }],
+      inputSchema: z.object({ diagram: diagramArg.optional(), cursor: z.string().optional() }),
+      outputSchema: workspaceLibrarySchema,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      _meta: {
+        ui: { resourceUri: WORKSPACE_URI, visibility: ["app"] },
+        "openai/ui": {
+          entrypoints: [{ type: "global" }, { type: "thread" }],
+          preferredModelDisplayMode: "fullscreen",
+        } satisfies OpenAIUiToolMetadata,
+      },
+    },
+    async ({ diagram, cursor }: OpenCanvasArgs) => {
+      let activeDiagram: string | undefined;
+      let activeName: string | undefined;
+
+      if (diagram) {
+        const selected = await pick(diagram);
+        activeName = selected.name;
+        activeDiagram = diagramUrl(origin, selected.id);
+      }
+
+      const structuredContent: z.output<typeof workspaceLibrarySchema> = await library(cursor);
+
+      if (activeDiagram) {
+        structuredContent.activeDiagram = activeDiagram;
+        structuredContent.activeName = activeName;
+      }
+
+      return {
+        content: [{ type: "text" as const, text: "System design workspace ready." }],
+        structuredContent,
+      };
+    },
+  );
+  server.registerTool(
+    "list_diagrams",
+    {
+      description: "List the signed-in user's diagrams for the workspace chooser.",
+      inputSchema: z.object({ cursor: z.string().optional() }),
+      outputSchema: workspaceLibrarySchema,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      _meta: { ui: { resourceUri: WORKSPACE_URI, visibility: ["app"] } },
+    },
+    async ({ cursor }: LibraryArgs) => ({
+      content: [{ type: "text" as const, text: "Retrieved your diagrams." }],
+      structuredContent: await library(cursor),
+    }),
+  );
+  server.registerResource(
+    "System design workspace",
+    WORKSPACE_URI,
+    { description: "Full collaborative Excalidraw workspace", mimeType: RESOURCE_MIME_TYPE },
+    async () => ({
+      contents: [
+        {
+          uri: WORKSPACE_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: await viewHtml(env, origin, "workspace"),
+          _meta: {
+            ui: { prefersBorder: false, csp: { frameDomains: [origin] } },
+            "openai/ui": {
+              availableDisplayModes: ["fullscreen"],
+              preferredDisplayMode: "fullscreen",
+            } satisfies OpenAIUiResourceMetadata,
+            "openai/widgetDescription": "Choose a diagram and edit it live with ChatGPT.",
+          },
+        },
+      ],
+    }),
+  );
   server.registerTool(
     "get_selection",
     {

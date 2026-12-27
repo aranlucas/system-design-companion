@@ -1,3 +1,5 @@
+import { editorIdentity, redeemTicket } from "./editor-access.ts";
+import { z } from "zod";
 import { requiredValue } from "../shared/required-value.ts";
 import { zValidator } from "@hono/zod-validator";
 import { Hono, type Handler, type MiddlewareHandler } from "hono";
@@ -96,6 +98,16 @@ app.use("/api/*", async (c, next) => {
   await next();
 });
 
+app.post("/api/embed/:id{[A-Za-z0-9_-]{8,64}}", async (c) => {
+  const ticket = await c.req.text();
+
+  if (!z.uuid().safeParse(ticket).success) {
+    return c.body(null, 403);
+  }
+
+  return redeemTicket(c.env, c.req.param("id"), ticket, new URL(c.req.url).origin);
+});
+
 app.get("/api/diagrams", zValidator("query", paginationQuery), async (c) => {
   const { limit, cursor } = c.req.valid("query");
   const userId = await requireBrowserUser(c.req.raw, c.env);
@@ -125,7 +137,8 @@ app.get("/d/:id{[A-Za-z0-9_-]+}/", (c) => c.redirect(`/d/${c.req.param("id")}`))
 
 app.get("/d/:id{[A-Za-z0-9_-]+}", async (c) => {
   const id = c.req.param("id");
-  const user = await browserUser(c.req.raw, c.env);
+  const embed = await editorIdentity(c.req.raw, c.env, id);
+  const user = embed?.sub ?? (await browserUser(c.req.raw, c.env));
 
   if (!user) {
     return browserLogin(c.req.raw, c.env, `/d/${id}`);
@@ -135,17 +148,28 @@ app.get("/d/:id{[A-Za-z0-9_-]+}", async (c) => {
     return c.text("Only the diagram owner can open this board.", 403);
   }
 
-  if (new URL(c.req.url).search) {
+  if (new URL(c.req.url).search && (!embed || c.req.query("k") !== undefined)) {
     return c.redirect(`/d/${id}`);
   }
 
-  return c.env.ASSETS.fetch(new URL("/", c.req.url));
+  const page = await c.env.ASSETS.fetch(new URL("/", c.req.url));
+  const response = new Response(page.body, page);
+  response.headers.set("Cache-Control", "private, no-store");
+  response.headers.set("Referrer-Policy", "no-referrer");
+
+  return response;
 });
 
 // Check ownership before dispatching any API or socket request.
 const authorizeDiagram: MiddlewareHandler<WorkerEnv> = async (c, next) => {
   const id = requiredValue(c.req.param("id"), 'c.req.param("id")');
-  const diagram = await ownedDiagram(c.env, id, await requireBrowserUser(c.req.raw, c.env));
+  const embed = await editorIdentity(c.req.raw, c.env, id);
+
+  const diagram = await ownedDiagram(
+    c.env,
+    id,
+    embed?.sub ?? (await requireBrowserUser(c.req.raw, c.env)),
+  );
 
   if (!diagram) {
     return c.json({ error: "invalid link" }, 403);

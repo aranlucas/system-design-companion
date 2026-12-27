@@ -1,3 +1,4 @@
+import { activeSocket, editorIdentity, type EditorAccess } from "./editor-access.ts";
 import { promiseResult } from "../shared/promise-result.ts";
 import { safeParse, type $ZodType } from "zod/v4/core";
 import {
@@ -57,6 +58,7 @@ type FocusResult = { mode: string; visible: boolean; elementIds: string[] };
 interface TabState {
   /** Absent on sockets admitted by the retired public-link flow. */
   ownerVerified: true;
+  embed?: EditorAccess;
   /** Stable per-socket id, used as the Excalidraw collaborator id. */
   sid: string;
   username?: string;
@@ -266,11 +268,34 @@ export class DiagramRoom extends DurableObject<Env> {
     return expired.length;
   }
 
+  private async allowEmbed(ws: WebSocket, access: EditorAccess) {
+    if (await activeSocket(this.env, this.diagramId, access).catch(() => false)) {
+      return true;
+    }
+
+    ws.close(ROOM_CLOSE.signIn.code, ROOM_CLOSE.signIn.reason);
+
+    return false;
+  }
+
+  private async sendEmbedded(ws: WebSocket, embed: EditorAccess, data: string) {
+    if ((await this.allowEmbed(ws, embed)) && ws.readyState === WebSocket.OPEN) {
+      ws.send(data);
+    }
+  }
+
   private broadcast(msg: ServerMessage, except?: WebSocket) {
     const data = JSON.stringify(msg);
 
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === except || !tabState(ws).ownerVerified) {
+        continue;
+      }
+
+      const { embed } = tabState(ws);
+
+      if (embed) {
+        this.ctx.waitUntil(this.sendEmbedded(ws, embed, data));
         continue;
       }
 
@@ -392,7 +417,7 @@ export class DiagramRoom extends DurableObject<Env> {
   // ---------- WebSocket (tabs) ----------
 
   fetch(request: Request): Promise<Response> {
-    return promiseResult(() => {
+    return promiseResult(async () => {
       if (this.deleted) {
         return new Response("Diagram deleted", { status: 410 });
       }
@@ -400,6 +425,8 @@ export class DiagramRoom extends DurableObject<Env> {
       if (request.headers.get("Upgrade") !== "websocket") {
         return new Response("expected websocket", { status: 426 });
       }
+
+      const embed = await editorIdentity(request, this.env, this.diagramId);
 
       // Before this tab joins, so its init never carries expired tombstones.
       this.collectTombstones();
@@ -413,6 +440,7 @@ export class DiagramRoom extends DurableObject<Env> {
 
       server.serializeAttachment({
         ownerVerified: true,
+        embed: embed ?? undefined,
         sid: crypto.randomUUID(),
         selection: [],
         focusedAt: 0,
@@ -449,7 +477,13 @@ export class DiagramRoom extends DurableObject<Env> {
   }
 
   webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
-    return promiseResult(() => this.handleSocketMessage(ws, raw));
+    return promiseResult(async () => {
+      const { embed } = tabState(ws);
+
+      if (!embed || (await this.allowEmbed(ws, embed))) {
+        this.handleSocketMessage(ws, raw);
+      }
+    });
   }
 
   private handleSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
@@ -549,6 +583,7 @@ export class DiagramRoom extends DurableObject<Env> {
 
         const next: TabState = {
           ownerVerified: true,
+          embed: prev.embed,
           sid: prev.sid,
           username: msg.username === "" ? undefined : msg.username?.slice(0, 40),
           selection: msg.selection,
@@ -643,6 +678,10 @@ export class DiagramRoom extends DurableObject<Env> {
       throw new Error(
         "No canvas tab is open for this diagram. Ask the user to open the diagram URL.",
       );
+    }
+
+    if (tab.state.embed && !(await this.allowEmbed(tab.ws, tab.state.embed))) {
+      throw new Error("Reopen the embedded editor.");
     }
 
     const open = tab;

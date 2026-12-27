@@ -4,6 +4,7 @@ dist
 .dev.vars
 .env.local
 public/mcp-view.html
+public/mcp-workspace.html
 
 # Cloudflare CLI build output and generated types
 .cloudflare/
