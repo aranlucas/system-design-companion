@@ -4,7 +4,7 @@ import worker from "../../src/worker/index.ts";
 
 export { DiagramRoom } from "../../src/worker/index.ts";
 
-const issuer = "https://auth.aranlucas.workers.dev/api/auth";
+const issuer = "https://auth.lucasarango.space/api/auth";
 
 const realFetch = globalThis.fetch;
 

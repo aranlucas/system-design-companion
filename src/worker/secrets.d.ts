@@ -9,7 +9,7 @@ interface Env {
   OPENAI_APPS_CHALLENGE?: string;
   /** Comma-separated exact callback hostnames controlled by trusted MCP receivers. */
   MCP_EVENT_CALLBACK_HOSTS?: string;
-  /** Confidential OIDC client registered at auth.aranlucas.workers.dev. */
+  /** Confidential OIDC client registered at auth.lucasarango.space. */
   BETTER_AUTH_SECRET?: string;
   AUTH_CLIENT_ID?: string;
   AUTH_CLIENT_SECRET?: string;

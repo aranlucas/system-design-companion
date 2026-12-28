@@ -148,7 +148,7 @@ describe("shared Auth sign-in", () => {
     expect((await request(second.path, second.cookie)).status).toBeGreaterThanOrEqual(400);
     expect(db.sql.prepare("select accountId from account").all()).toEqual([{ accountId: "123" }]);
   });
-  it.each(["https://auth.aranlucas.workers.dev:443/api/auth", `${AUTH_ISSUER}/`])(
+  it.each(["https://auth.lucasarango.space:443/api/auth", `${AUTH_ISSUER}/`])(
     "rejects discovery with non-exact issuer %s",
     async (issuer) => {
       const other = await authServer(issuer);
@@ -169,7 +169,7 @@ describe("shared Auth sign-in", () => {
   it("uses OIDC PKCE, verifies a signed identity, creates a private session and logs out", async () => {
     const login = await start();
     expect(login.destination.searchParams.get("nonce")).toBeTruthy();
-    expect(login.destination.origin).toBe("https://auth.aranlucas.workers.dev");
+    expect(login.destination.origin).toBe("https://auth.lucasarango.space");
     expect(login.destination.searchParams.get("scope")).toBe("openid profile email");
     expect(login.destination.searchParams.get("code_challenge_method")).toBe("S256");
     expect(login.destination.searchParams.get("redirect_uri")).toBe(

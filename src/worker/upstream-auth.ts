@@ -2,7 +2,7 @@ import { genericOAuth } from "better-auth/plugins/generic-oauth";
 import { decodeJwt } from "jose";
 import { z } from "zod";
 
-export const AUTH_ISSUER = "https://auth.aranlucas.workers.dev/api/auth";
+export const AUTH_ISSUER = "https://auth.lucasarango.space/api/auth";
 export const PROVIDER = "sidequest";
 const scopes = ["openid", "profile", "email"];
 
