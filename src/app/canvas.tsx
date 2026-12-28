@@ -19,6 +19,7 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { lazy, Suspense, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { useCanvasRoom } from "./canvas-room.tsx";
 import { apiErrorMessage } from "./api-error.ts";
+import { tidyFrames } from "./tidy-frames.ts";
 import { downloadCopy } from "./download-copy.ts";
 import { CopyRow } from "./copy-row.tsx";
 import { displayName, linkFor, remember, setDisplayName, setupCommands } from "./local.ts";
@@ -178,16 +179,18 @@ function useCanvasActions(
 
   const tidy = async () => {
     const api = apiRef.current;
-    // With a selection, tidy only the frames it touches (null = the top level).
-    const selected = api?.getAppState().selectedElementIds ?? {};
 
-    const frames = [
-      ...new Set(
-        (api?.getSceneElements() ?? [])
-          .filter((e) => selected[e.id])
-          .map((e) => (e.type === "frame" ? e.id : e.frameId)),
-      ),
-    ];
+    if (!api) {
+      return;
+    }
+
+    const frames = tidyFrames(api.getSceneElements(), api.getAppState().selectedElementIds);
+
+    if (frames === null) {
+      flash("Selection no longer available. Select again or clear the selection.");
+
+      return;
+    }
 
     const r = await fetch(`/api/d/${id}/tidy`, {
       method: "POST",
