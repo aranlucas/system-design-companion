@@ -10,7 +10,7 @@ import {
   type DiagramPage,
   type Diagram,
 } from "./validation.ts";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   useInfiniteQuery,
   useMutation,
@@ -277,14 +277,19 @@ function NewDiagram() {
   );
 }
 
+const pageSize = 50;
+const searchPageLimit = 5;
+
 function DiagramLibrary() {
   const queryClient = useQueryClient();
+  const searchInput = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
+  const [searching, setSearching] = useState(false);
 
   const diagrams = useInfiniteQuery({
     queryKey: ["diagrams"],
     queryFn: ({ pageParam, signal }) => {
-      const params = new URLSearchParams({ limit: "50" });
+      const params = new URLSearchParams({ limit: String(pageSize) });
 
       if (pageParam) {
         params.set("cursor", pageParam);
@@ -326,9 +331,41 @@ function DiagramLibrary() {
     },
   });
 
-  const visibleItems = items.filter((item) =>
-    item.name.toLocaleLowerCase().includes(search.toLocaleLowerCase().trim()),
-  );
+  const term = search.trim().toLocaleLowerCase();
+  const matches = (item: Diagram) => item.name.toLocaleLowerCase().includes(term);
+  const visibleItems = items.filter(matches);
+
+  function updateSearch(value: string) {
+    if (searching) {
+      queryClient.cancelQueries({ queryKey: ["diagrams"] }).catch(() => {});
+    }
+
+    setSearch(value);
+  }
+
+  async function searchOlder() {
+    if (!term || !diagrams.data || !diagrams.hasNextPage || diagrams.isFetching || searching) {
+      return;
+    }
+
+    setSearching(true);
+    const start = diagrams.data.pages.length;
+
+    try {
+      for (let i = 0; i < searchPageLimit; i++) {
+        // oxlint-disable-next-line no-await-in-loop -- each page supplies the next cursor
+        const result = await diagrams.fetchNextPage();
+        // Cancellation and errors keep earlier pages without appending a new one.
+        const page = result.data?.pages[start + i];
+
+        if (!page?.nextCursor || page.items.some(matches)) {
+          break;
+        }
+      }
+    } finally {
+      setSearching(false);
+    }
+  }
 
   function removeDiagram(diagram: Diagram) {
     if (
@@ -344,19 +381,60 @@ function DiagramLibrary() {
     <section className="diagram-library" aria-labelledby="library-title">
       <div className="section-heading">
         <h2 id="library-title">Your diagrams</h2>
-        <span className="muted">{items.length} loaded</span>
+        <output className="muted">
+          {searching && "Searching… "}
+          {term && `Showing ${visibleItems.length} of `}
+          {items.length} loaded
+        </output>
       </div>
       {items.length > 0 && (
-        <div className="field search-field">
-          <label htmlFor="diagram-search">Find a loaded diagram</label>
+        <form
+          className="field search-field"
+          onSubmit={(event) => {
+            event.preventDefault();
+            searchOlder().catch(() => {});
+          }}
+        >
+          <label htmlFor="diagram-search">Find a diagram</label>
           <input
+            ref={searchInput}
             id="diagram-search"
             type="search"
             placeholder="Search by name"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => updateSearch(e.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                updateSearch("");
+              }
+            }}
           />
-        </div>
+          {term && (
+            <div className="row">
+              {diagrams.hasNextPage && (
+                <button type="submit" disabled={diagrams.isFetching || searching}>
+                  Search older diagrams
+                </button>
+              )}
+              <button
+                type="button"
+                className="quiet"
+                onClick={() => {
+                  updateSearch("");
+                  searchInput.current?.focus();
+                }}
+              >
+                Clear search
+              </button>
+            </div>
+          )}
+          {term && diagrams.hasNextPage && (
+            <span className="muted">
+              Press Enter to search up to {pageSize * searchPageLimit} older diagrams. Search stops
+              on the first page with a match.
+            </span>
+          )}
+        </form>
       )}
       {diagrams.isLoading && (
         <div aria-busy="true">
@@ -370,8 +448,12 @@ function DiagramLibrary() {
           <p>{diagrams.error.message}</p>
           <button
             type="button"
+            disabled={diagrams.isFetching || searching}
             onClick={() => {
-              diagrams.refetch().catch(() => {});
+              const nextPage = term ? searchOlder : diagrams.fetchNextPage;
+              const retry = diagrams.isFetchNextPageError ? nextPage : diagrams.refetch;
+
+              retry().catch(() => {});
             }}
           >
             Retry diagrams
@@ -399,13 +481,13 @@ function DiagramLibrary() {
           </button>
         </div>
       )}
-      {items.length > 0 && visibleItems.length === 0 && (
+      {items.length > 0 && !searching && !diagrams.error && visibleItems.length === 0 && (
         <div className="empty-library">
-          <h3>No loaded diagrams match “{search}”.</h3>
-          <p className="muted">Try another name, or load more diagrams below.</p>
-          <button type="button" className="quiet" onClick={() => setSearch("")}>
-            Clear search
-          </button>
+          <h3>
+            {diagrams.hasNextPage
+              ? "No matches in loaded diagrams."
+              : "No diagrams match your search."}
+          </h3>
         </div>
       )}
       <ul className="list diagram-list">
@@ -434,7 +516,7 @@ function DiagramLibrary() {
           </li>
         ))}
       </ul>
-      {diagrams.hasNextPage && (
+      {diagrams.hasNextPage && !term && (
         <button
           type="button"
           disabled={diagrams.isFetching}

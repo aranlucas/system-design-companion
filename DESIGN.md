@@ -6,8 +6,9 @@ system typography, and deep violet collaboration rail as the product identity.
 
 Creation and the diagram library lead on desktop, beside the connection sequence.
 On mobile, creation comes first and the rail follows in document order. Use divided
-library rows with meaningful names and recovery actions; search covers loaded
-diagrams, so label that scope explicitly.
+library rows with meaningful names and recovery actions. Filter loaded names as
+the user types. Let them search older pages on demand and distinguish a partial
+search from the end of the library.
 
 ## Theme boundaries
 
