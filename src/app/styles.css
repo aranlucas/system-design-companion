@@ -493,20 +493,6 @@ body,
 .empty-library p {
   margin: 0 0 16px;
 }
-.join-section {
-  margin-top: 36px;
-  padding-top: 28px;
-  border-top: 1px solid var(--border);
-}
-.join-section .row {
-  align-items: end;
-}
-.join-section .field {
-  flex: 1 1 200px;
-}
-.join-section button {
-  flex-shrink: 0;
-}
 .setup-panel {
   padding-top: 8px;
 }
@@ -649,11 +635,6 @@ body,
     background: #c6b3ff;
   }
 }
-.copy-error {
-  flex-basis: 100%;
-  font-size: 14px;
-  line-height: 1.5;
-}
 .sr-only {
   position: absolute;
   width: 1px;
@@ -750,9 +731,6 @@ body,
   text-underline-offset: 4px;
 }
 .home .diagram-library {
-  padding: 28px 8px 0;
-}
-.home .join-section {
   padding: 28px 8px 0;
 }
 @media (max-width: 760px) {

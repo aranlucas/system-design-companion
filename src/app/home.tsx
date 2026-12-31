@@ -1,7 +1,6 @@
 import {
   assertBoundary,
   isCreatedDiagram,
-  isApiFailure,
   isBrowserSession,
   isTemplateList,
   isDiagramPage,
@@ -18,14 +17,9 @@ import {
   useQueryClient,
   type InfiniteData,
 } from "@tanstack/react-query";
-import { getJson } from "./queries.ts";
-import { apiErrorMessage } from "./api-error.ts";
+import { getJson, postJson } from "./queries.ts";
 import { CopyRow } from "./copy-row.tsx";
 import { linkFor, remember, setupCommands } from "./local.ts";
-
-function initialCursor(): string | null {
-  return null;
-}
 
 export function Home() {
   const queryClient = useQueryClient();
@@ -183,20 +177,13 @@ function NewDiagram() {
 
   const creation = useMutation({
     mutationFn: async () => {
-      const response = await fetch("/api/diagrams", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: name || "Untitled", template }),
-      });
+      const response = await postJson(
+        "/api/diagrams",
+        JSON.stringify({ name: name || "Untitled", template }),
+        "Could not create the diagram.",
+      );
 
       const body: unknown = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          apiErrorMessage(isApiFailure(body) ? body : {}, "Could not create the diagram."),
-        );
-      }
-
       assertBoundary(body, isCreatedDiagram);
 
       return body;
@@ -277,6 +264,7 @@ function NewDiagram() {
   );
 }
 
+const NO_CURSOR: string | null = null;
 const pageSize = 50;
 const searchPageLimit = 5;
 
@@ -297,7 +285,7 @@ function DiagramLibrary() {
 
       return getJson<DiagramPage>(`/api/diagrams?${params}`, signal, isDiagramPage);
     },
-    initialPageParam: initialCursor(),
+    initialPageParam: NO_CURSOR,
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
     refetchInterval: 10_000,
   });

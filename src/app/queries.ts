@@ -19,3 +19,20 @@ export async function getJson<T>(url: string, signal: AbortSignal, guard: Guard<
 
   return body;
 }
+
+/** POST a JSON body, or throw the server's error message. */
+export async function postJson(url: string, payload: string, fallback: string): Promise<Response> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: payload,
+  });
+
+  if (!response.ok) {
+    const body: unknown = await response.json();
+
+    throw new Error(apiErrorMessage(isApiFailure(body) ? body : {}, fallback));
+  }
+
+  return response;
+}
