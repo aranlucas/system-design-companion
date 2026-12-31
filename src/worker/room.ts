@@ -23,7 +23,7 @@ import type {
   FocusViewParams,
 } from "../shared/protocol.ts";
 import { ROOM_CLOSE } from "../shared/protocol.ts";
-import { Scene, graphView, type Author, type Op } from "../shared/scene.ts";
+import { Scene, byIndex, graphView, type Author, type Op } from "../shared/scene.ts";
 import { deliverDiagramEvent, type DiagramEventData } from "./events.ts";
 import { patchSnapshotName } from "./patch-name.ts";
 import { copyFiles } from "./store.ts";
@@ -46,6 +46,8 @@ type PendingCall = { resolve: (message: RpcSuccess) => void; reject: (e: Error) 
 
 /** An open tab and what it last told us. */
 type Tab = { ws: WebSocket; state: TabState };
+
+type Identified = { id: string };
 
 type ElementRow = { json: string };
 
@@ -180,6 +182,14 @@ export class DiagramRoom extends DurableObject<Env> {
     this.ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", k, v);
   }
 
+  private insertTombstone(id: string, deletedAt: number) {
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO tombstones (id, deleted_at) VALUES (?, ?)",
+      id,
+      deletedAt,
+    );
+  }
+
   private persist(changed: El[]) {
     const now = Date.now();
     const tombstoned = changed.filter((el) => el.isDeleted && !this.deletedAt.has(el.id));
@@ -196,7 +206,7 @@ export class DiagramRoom extends DurableObject<Env> {
       }
 
       for (const el of tombstoned) {
-        sql.exec("INSERT OR REPLACE INTO tombstones (id, deleted_at) VALUES (?, ?)", el.id, now);
+        this.insertTombstone(el.id, now);
       }
 
       for (const el of revived) {
@@ -219,14 +229,11 @@ export class DiagramRoom extends DurableObject<Env> {
     }
   }
 
-  private trackTombstones(els: El[], now = Date.now()) {
+  private trackTombstones(els: El[]) {
+    const now = Date.now();
     this.ctx.storage.transactionSync(() => {
       for (const el of els) {
-        this.ctx.storage.sql.exec(
-          "INSERT OR REPLACE INTO tombstones (id, deleted_at) VALUES (?, ?)",
-          el.id,
-          now,
-        );
+        this.insertTombstone(el.id, now);
       }
     });
 
@@ -386,11 +393,7 @@ export class DiagramRoom extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DELETE FROM elements");
       this.ctx.storage.sql.exec("DELETE FROM tombstones");
       this.ctx.storage.sql.exec("DELETE FROM meta");
-      this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)",
-        "deleted",
-        "true",
-      );
+      this.setMeta("deleted", "true");
     });
     this.els.clear();
     this.deletedAt.clear();
@@ -409,9 +412,7 @@ export class DiagramRoom extends DurableObject<Env> {
 
   /** All elements (incl. tombstones) in z-order; Excalidraw re-indexes anything out of order. */
   private ordered(): El[] {
-    return [...this.els.values()].toSorted((a, b) =>
-      (a.index ?? "") < (b.index ?? "") ? -1 : (a.index ?? "") > (b.index ?? "") ? 1 : 0,
-    );
+    return [...this.els.values()].toSorted(byIndex);
   }
 
   // ---------- WebSocket (tabs) ----------
@@ -454,8 +455,7 @@ export class DiagramRoom extends DurableObject<Env> {
       );
 
       for (const ws of others) {
-        const tab = tabState(ws);
-        server.send(JSON.stringify(collaborator(tab)));
+        server.send(JSON.stringify(collaborator(tabState(ws))));
       }
 
       this.broadcast({ type: "peers", count: this.ctx.getWebSockets().length });
@@ -755,14 +755,17 @@ export class DiagramRoom extends DurableObject<Env> {
       const sel = new Set(tab.state.selection);
       const g = graphView(new Scene(this.els.values()), sel);
 
+      const selected = <T extends Identified>(entries: T[] = []) =>
+        entries.filter((entry) => sel.has(entry.id));
+
       return {
         tabOpen: true,
         viewport: tab.state.viewport,
-        nodes: (g.nodes ?? []).filter((entry) => sel.has(entry.id)),
-        edges: (g.edges ?? []).filter((entry) => sel.has(entry.id)),
-        notes: (g.notes ?? []).filter((entry) => sel.has(entry.id)),
-        frames: (g.frames ?? []).filter((entry) => sel.has(entry.id)),
-        sketches: (g.sketches ?? []).filter((entry) => sel.has(entry.id)),
+        nodes: selected(g.nodes),
+        edges: selected(g.edges),
+        notes: selected(g.notes),
+        frames: selected(g.frames),
+        sketches: selected(g.sketches),
       };
     });
   }
@@ -829,10 +832,6 @@ export class DiagramRoom extends DurableObject<Env> {
       mermaidResultSchema,
     );
 
-    return this.importMermaidElements(elements);
-  }
-
-  private async importMermaidElements(elements: MermaidResult["elements"]) {
     // Take the undo snapshot only after the tab has converted the source successfully.
     const snap = await this.snapshot("before mermaid import", "auto");
     const scene = new Scene(this.els.values());

@@ -1,5 +1,5 @@
 import { CanvasRecovery } from "./canvas-recovery.tsx";
-import { elementAttribute } from "../shared/element-attributes.ts";
+import { elementAttribute, type ElementAttributes } from "../shared/element-attributes.ts";
 import type { RemoteExcalidrawElement } from "@excalidraw/excalidraw/data/reconcile";
 import { serverMessageSchema } from "../shared/schemas.ts";
 import { z } from "zod/mini";
@@ -29,6 +29,7 @@ import {
 import { downloadCopy } from "./download-copy.ts";
 import { displayName, remember } from "./local.ts";
 import { getJson } from "./queries.ts";
+import { isCreatedDiagram } from "./validation.ts";
 import { useCanvasFiles } from "./canvas-files.ts";
 import { useCanvasRpc, socketId } from "./canvas-rpc.ts";
 import useWebSocket from "partysocket/use-ws";
@@ -52,13 +53,6 @@ function finalCloseMessage(reason: string) {
     ? "Your access to this diagram needs a new sign-in. Sign in from your diagrams, then open it again."
     : "This diagram is no longer available. Return to your diagrams.";
 }
-
-interface DiagramMetadata {
-  id: string;
-  name: string;
-}
-
-const metadataSchema = z.object({ id: z.string(), name: z.string() });
 
 type ElementSignature = { version: number; versionNonce: number };
 
@@ -86,16 +80,16 @@ function needsSend(
   );
 }
 
+/** Icon strokes and captions move with their component, so only the component itself is focused. */
+const isComponentPiece = (data: ElementAttributes["customData"]) =>
+  Boolean(data?.componentPart) || Boolean(data?.componentLabel);
+
 function restoreWireElements(elements: El[]) {
   // SAFETY: restoreElements is Excalidraw's importer/normalizer for serialized elements. This bridge supplies core-validated wire records; callers only consume the library's restored output, not the asserted input.
   const restored = restoreElements(elements as ExcalidrawElement[], null);
 
   // SAFETY: These library-normalized elements arrived from the server. RemoteExcalidrawElement adds only the provenance brand needed by reconciliation.
   return restored as RemoteExcalidrawElement[];
-}
-
-function isDiagramMetadata(value: unknown): value is DiagramMetadata {
-  return metadataSchema.safeParse(value).success;
 }
 
 function useCanvasEditor(
@@ -108,7 +102,7 @@ function useCanvasEditor(
 
   const access = useQuery({
     queryKey: ["diagram", id],
-    queryFn: ({ signal }) => getJson<DiagramMetadata>(`/api/d/${id}`, signal, isDiagramMetadata),
+    queryFn: ({ signal }) => getJson(`/api/d/${id}`, signal, isCreatedDiagram),
     retry: 1,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
@@ -214,6 +208,12 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
     [],
   );
 
+  const markSynced = (elements: El[]) => {
+    for (const { id: elementId, version, versionNonce } of elements) {
+      synced.current.set(elementId, { version, versionNonce });
+    }
+  };
+
   const send = useCallback((m: ClientMessage) => {
     if (ws.current?.readyState === WebSocket.OPEN) {
       ws.current.send(JSON.stringify(m));
@@ -317,9 +317,7 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
         unconfirmed.current = 0;
         ready.current = true;
 
-        for (const e of msg.elements) {
-          synced.current.set(e.id, { version: e.version, versionNonce: e.versionNonce });
-        }
+        markSynced(msg.elements);
 
         api.updateScene({
           elements: merged,
@@ -363,9 +361,7 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
           api.getAppState(),
         );
 
-        for (const e of msg.elements) {
-          synced.current.set(e.id, { version: e.version, versionNonce: e.versionNonce });
-        }
+        markSynced(msg.elements);
 
         api.updateScene({
           elements: merged,
@@ -381,11 +377,7 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
           const changedIds = new Set(msg.elements.map((e) => e.id));
 
           const changed = merged.filter(
-            (e) =>
-              changedIds.has(e.id) &&
-              !e.isDeleted &&
-              !e.customData?.componentPart &&
-              !e.customData?.componentLabel,
+            (e) => changedIds.has(e.id) && !e.isDeleted && !isComponentPiece(e.customData),
           );
 
           const components = changed.filter(
@@ -399,9 +391,8 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
           const removed = msg.elements.filter(
             (e) =>
               e.isDeleted &&
-              !elementAttribute(e, "customData")?.componentPart &&
-              !elementAttribute(e, "customData")?.componentLabel &&
-              e.type !== "text",
+              e.type !== "text" &&
+              !isComponentPiece(elementAttribute(e, "customData")),
           );
 
           void showFocus(
@@ -461,9 +452,10 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
       if (needsSend(e, synced.current, maybeStored.current)) {
         changed.push(e);
         maybeStored.current.add(e.id);
-        synced.current.set(e.id, { version: e.version, versionNonce: e.versionNonce });
       }
     }
+
+    markSynced(changed);
 
     if (changed.length) {
       unconfirmed.current++;

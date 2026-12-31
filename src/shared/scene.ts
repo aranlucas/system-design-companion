@@ -402,7 +402,6 @@ const unionBox = (bs: Box[]): Box | null => {
   return { x, y, w: r - x, h: btm - y };
 };
 
-/** Point on the border of `b` in the direction of `toward`, pushed out by `gap`. */
 /** Point on the outline of a shape (rect, ellipse or diamond) toward `toward`, pushed out by `gap`. */
 function borderPoint(b: Box, toward: Pt, gap: number, geometry = "rectangle") {
   const c = center(b);
@@ -465,6 +464,13 @@ const isBoundArrow = (e: El | undefined) =>
 
 const roundBindingCoordinate = (v: number) => Math.round(v * 1e4) / 1e4;
 
+export const byIndex = (a: El, b: El) => {
+  const left = a.index ?? "";
+  const right = b.index ?? "";
+
+  return left < right ? -1 : left > right ? 1 : 0;
+};
+
 export class Scene {
   els: Map<string, El>;
   private changed = new Set<string>();
@@ -484,6 +490,11 @@ export class Scene {
 
   private findElement(id: string | null | undefined): El | undefined {
     return id === null || id === undefined ? undefined : this.els.get(id);
+  }
+
+  /** The element an arrow's end is bound to, if any. */
+  private boundTo(arrow: El, side: "startBinding" | "endBinding"): El | undefined {
+    return this.findElement(elementAttribute(arrow, side)?.elementId);
   }
 
   // ---------- basics ----------
@@ -507,9 +518,7 @@ export class Scene {
 
         return element ? [element] : [];
       })
-      .toSorted((a, b) =>
-        (a.index ?? "") < (b.index ?? "") ? -1 : (a.index ?? "") > (b.index ?? "") ? 1 : 0,
-      );
+      .toSorted(byIndex);
   }
 
   /**
@@ -518,21 +527,13 @@ export class Scene {
    */
   enforceBindings() {
     for (const a of this.live()) {
-      if (
-        a.type !== "arrow" ||
-        (!elementAttribute(a, "startBinding") && !elementAttribute(a, "endBinding"))
-      ) {
+      if (a.type !== "arrow") {
         continue;
       }
 
-      const touched =
-        this.changed.has(a.id) ||
-        (Boolean(elementAttribute(a, "startBinding")) &&
-          this.changed.has(requiredElementAttribute(a, "startBinding").elementId)) ||
-        (Boolean(elementAttribute(a, "endBinding")) &&
-          this.changed.has(requiredElementAttribute(a, "endBinding").elementId));
+      const bindings = [elementAttribute(a, "startBinding"), elementAttribute(a, "endBinding")];
 
-      if (touched) {
+      if (bindings.some((b) => b && (this.changed.has(a.id) || this.changed.has(b.elementId)))) {
         this.routeArrow(a);
       }
     }
@@ -582,8 +583,7 @@ export class Scene {
     return el;
   }
 
-  /** Mutate an element and bump its version so it wins reconciliation. */
-  /** Apply a patch and bump the version. A patch that changes nothing is skipped; a bare call bumps. */
+  /** Apply a patch and bump the version, so it wins reconciliation. A patch that changes nothing is skipped; a bare call bumps. */
   mutate(el: El, patch?: Partial<El>): El {
     if (
       patch &&
@@ -652,7 +652,7 @@ export class Scene {
     fontSize: number,
     extra: Partial<El> = {},
   ): El {
-    const el = this.base("text", box, author, {
+    return this.base("text", box, author, {
       strokeColor: extra.containerId ? "#1e1e1e" : author === "agent" ? AGENT_STROKE : "#1e1e1e",
       text,
       originalText: text,
@@ -665,8 +665,6 @@ export class Scene {
       lineHeight: LINE_HEIGHT,
       ...extra,
     });
-
-    return el;
   }
 
   boundText(container: El): El | undefined {
@@ -737,10 +735,9 @@ export class Scene {
 
   /** The node an icon piece or caption belongs to; anything else is its own owner. */
   owner(e: El): El {
-    if (
-      !elementAttribute(e, "customData")?.componentPart &&
-      !elementAttribute(e, "customData")?.componentLabel
-    ) {
+    const data = elementAttribute(e, "customData");
+
+    if (!data?.componentPart && !data?.componentLabel) {
       return e;
     }
 
@@ -768,7 +765,7 @@ export class Scene {
     const refId = this.refs.get(target);
 
     if (refId) {
-      return requiredValue(this.findElement(refId), "this.findElement(refId)");
+      return requiredValue(this.findElement(refId), `ref "${target}"`);
     }
 
     const byId = this.findElement(target);
@@ -829,7 +826,7 @@ export class Scene {
         const label = elementAttribute(e, "customData")?.icon ? this.boundText(e) : undefined;
 
         return label
-          ? requiredValue(unionBox([boxOf(e), boxOf(label)]), "unionBox([boxOf(e), boxOf(label)])")
+          ? requiredValue(unionBox([boxOf(e), boxOf(label)]), "icon and caption bounds")
           : boxOf(e);
       });
   }
@@ -854,51 +851,36 @@ export class Scene {
     let y: number;
     let axis: "x" | "y" = "y";
     const anchor = (t: string) => boxOf(this.resolve(t));
+    const rightOf = (a: Box) => ({ x: a.x + a.w + gap, y: a.y + (a.h - h) / 2 });
+    const leftOf = (a: Box) => ({ x: a.x - gap - w, y: a.y + (a.h - h) / 2 });
+    const below = (a: Box) => ({ x: a.x + (a.w - w) / 2, y: a.y + a.h + gap });
+    const above = (a: Box) => ({ x: a.x + (a.w - w) / 2, y: a.y - gap - h });
+    const previous = this.findElement(this.lastPlaced);
+    const obs = this.obstacles(exclude);
 
     if (spec?.at) {
       ({ x, y } = spec.at);
     } else if (spec?.right_of) {
-      const a = anchor(spec.right_of);
-      x = a.x + a.w + gap;
-      y = a.y + (a.h - h) / 2;
+      ({ x, y } = rightOf(anchor(spec.right_of)));
     } else if (spec?.left_of) {
-      const a = anchor(spec.left_of);
-      x = a.x - gap - w;
-      y = a.y + (a.h - h) / 2;
+      ({ x, y } = leftOf(anchor(spec.left_of)));
     } else if (spec?.below) {
-      const a = anchor(spec.below);
-      x = a.x + (a.w - w) / 2;
-      y = a.y + a.h + gap;
+      ({ x, y } = below(anchor(spec.below)));
       axis = "x";
     } else if (spec?.above) {
-      const a = anchor(spec.above);
-      x = a.x + (a.w - w) / 2;
-      y = a.y - gap - h;
+      ({ x, y } = above(anchor(spec.above)));
       axis = "x";
     } else if (spec?.near) {
       const a = anchor(spec.near);
-      const obs = this.obstacles(exclude);
-
-      const candidates: Box[] = [
-        { x: a.x + a.w + gap, y: a.y + (a.h - h) / 2, w, h },
-        { x: a.x + (a.w - w) / 2, y: a.y + a.h + gap, w, h },
-        { x: a.x - gap - w, y: a.y + (a.h - h) / 2, w, h },
-        { x: a.x + (a.w - w) / 2, y: a.y - gap - h, w, h },
-      ];
-
-      const free = candidates.find((c) => !obs.some((o) => overlaps(c, o)));
+      const candidates = [rightOf(a), below(a), leftOf(a), above(a)];
+      const free = candidates.find((c) => !obs.some((o) => overlaps({ ...c, w, h }, o)));
       ({ x, y } = free ?? candidates[0]);
     } else if (frame) {
       x = frame.x + PAD;
       y = frame.y + PAD + 20;
       axis = "x";
-    } else if (this.lastPlaced && this.findElement(this.lastPlaced)) {
-      const a = boxOf(
-        requiredValue(this.findElement(this.lastPlaced), "this.findElement(this.lastPlaced)"),
-      );
-
-      x = a.x + a.w + gap;
-      y = a.y + (a.h - h) / 2;
+    } else if (previous) {
+      ({ x, y } = rightOf(boxOf(previous)));
     } else {
       const b = this.sceneBounds();
       x = b ? b.x + b.w + 150 : 100;
@@ -906,7 +888,6 @@ export class Scene {
     }
 
     // Nudge off anything we'd overlap; inside a frame wrap onto new rows.
-    const obs = this.obstacles(exclude);
     const box = { x, y, w, h };
 
     for (let i = 0; i < 60 && obs.some((o) => overlaps(box, o)); i++) {
@@ -925,7 +906,6 @@ export class Scene {
     return { x: Math.round(box.x), y: Math.round(box.y), w, h };
   }
 
-  /** Grow a frame so it encloses all its children. */
   /**
    * Grow a frame to hold its contents plus PAD. With `shrink`, a frame that only grew because
    * of fitting (and hasn't been resized since) shrinks back as far as its contents allow, but
@@ -998,15 +978,22 @@ export class Scene {
     return true;
   }
 
+  private fitFrameOf(el: El) {
+    const id = elementAttribute(el, "frameId");
+
+    if (id) {
+      this.fitFrame(requiredValue(this.findElement(id), `frame ${id}`));
+    }
+  }
+
   /** Smallest frame containing the centre of `b`. */
-  private frameAt(b: Box, exclude?: string): El | null {
+  private frameAt(b: Box): El | null {
     const c = center(b);
 
     const hits = this.live()
       .filter(
         (f) =>
           f.type === "frame" &&
-          f.id !== exclude &&
           c.x >= f.x &&
           c.x <= f.x + f.width &&
           c.y >= f.y &&
@@ -1036,20 +1023,22 @@ export class Scene {
   }
 
   private setFrame(el: El, frame: El | null) {
-    if ((elementAttribute(el, "frameId") ?? null) === (frame?.id ?? null)) {
+    const frameId = frame?.id ?? null;
+
+    if ((elementAttribute(el, "frameId") ?? null) === frameId) {
       return;
     }
 
-    this.mutate(el, { frameId: frame?.id ?? null });
+    this.mutate(el, { frameId });
 
     for (const part of this.iconParts(el)) {
-      this.mutate(part, { frameId: frame?.id ?? null });
+      this.mutate(part, { frameId });
     }
 
     const t = this.boundText(el);
 
     if (t) {
-      this.mutate(t, { frameId: frame?.id ?? null });
+      this.mutate(t, { frameId });
     }
   }
 
@@ -1202,8 +1191,8 @@ export class Scene {
     const groups = new Map<string | null, El[]>();
 
     for (const a of arrows) {
-      const s0 = this.findElement(elementAttribute(a, "startBinding")?.elementId);
-      const t0 = this.findElement(elementAttribute(a, "endBinding")?.elementId);
+      const s0 = this.boundTo(a, "startBinding");
+      const t0 = this.boundTo(a, "endBinding");
 
       if (!s0 || !t0 || s0.isDeleted || t0.isDeleted) {
         continue;
@@ -1275,18 +1264,8 @@ export class Scene {
 
           const request: RouteRequest = {
             id: a.id,
-            from: boxOf(
-              requiredValue(
-                this.findElement(requiredElementAttribute(a, "startBinding").elementId),
-                'this.findElement(requiredElementAttribute(a, "startBinding").elementId)',
-              ),
-            ),
-            to: boxOf(
-              requiredValue(
-                this.findElement(requiredElementAttribute(a, "endBinding").elementId),
-                'this.findElement(requiredElementAttribute(a, "endBinding").elementId)',
-              ),
-            ),
+            from: boxOf(requiredValue(this.boundTo(a, "startBinding"), "arrow start")),
+            to: boxOf(requiredValue(this.boundTo(a, "endBinding"), "arrow end")),
           };
 
           if (t) {
@@ -1342,13 +1321,18 @@ export class Scene {
     const xs = points.map((p) => p[0]);
     const ys = points.map((p) => p[1]);
 
-    const fixedPoint = (id: string, p: Pt): Point => {
-      const b = boxOf(requiredValue(this.findElement(id), "this.findElement(id)"));
+    const bindingAt = (side: "startBinding" | "endBinding", p: Pt) => {
+      const el = requiredValue(this.boundTo(arrow, side), side);
+      const b = boxOf(el);
 
-      return [
-        roundBindingCoordinate((p.x - b.x) / (b.w || 1)),
-        roundBindingCoordinate((p.y - b.y) / (b.h || 1)),
-      ];
+      return {
+        elementId: el.id,
+        fixedPoint: [
+          roundBindingCoordinate((p.x - b.x) / (b.w || 1)),
+          roundBindingCoordinate((p.y - b.y) / (b.h || 1)),
+        ],
+        mode: "orbit",
+      };
     };
 
     const patch = {
@@ -1362,22 +1346,8 @@ export class Scene {
       fixedSegments: null,
       startIsSpecial: null,
       endIsSpecial: null,
-      startBinding: {
-        elementId: requiredElementAttribute(arrow, "startBinding").elementId,
-        fixedPoint: fixedPoint(
-          requiredElementAttribute(arrow, "startBinding").elementId,
-          route.points[0],
-        ),
-        mode: "orbit",
-      },
-      endBinding: {
-        elementId: requiredElementAttribute(arrow, "endBinding").elementId,
-        fixedPoint: fixedPoint(
-          requiredElementAttribute(arrow, "endBinding").elementId,
-          requiredValue(route.points.at(-1), "route.points.at(-1)"),
-        ),
-        mode: "orbit",
-      },
+      startBinding: bindingAt("startBinding", p0),
+      endBinding: bindingAt("endBinding", requiredValue(route.points.at(-1), "route end")),
     };
 
     const same = Object.entries(patch).every(
@@ -1385,7 +1355,7 @@ export class Scene {
     );
 
     const text = this.boundText(arrow);
-    const labelAt = route.labelAt !== undefined ? Math.round(route.labelAt * 1e4) / 1e4 : null;
+    const labelAt = route.labelAt !== undefined ? roundBindingCoordinate(route.labelAt) : null;
     const labelSame = !text || (elementAttribute(text, "labelPosition") ?? null) === labelAt;
 
     if (!same) {
@@ -1425,13 +1395,8 @@ export class Scene {
       y: arrow.y + requiredPoint(pts, -1)[1],
     };
 
-    const s = elementAttribute(arrow, "startBinding")
-      ? this.findElement(requiredElementAttribute(arrow, "startBinding").elementId)
-      : undefined;
-
-    const t = elementAttribute(arrow, "endBinding")
-      ? this.findElement(requiredElementAttribute(arrow, "endBinding").elementId)
-      : undefined;
+    const s = this.boundTo(arrow, "startBinding");
+    const t = this.boundTo(arrow, "endBinding");
 
     const sOk = s && !s.isDeleted ? s : undefined;
     const tOk = t && !t.isDeleted ? t : undefined;
@@ -1545,15 +1510,11 @@ export class Scene {
   }
 
   private removeBound(container: El, id: string) {
-    if (!elementAttribute(container, "boundElements")?.some((b) => b.id === id)) {
-      return;
-    }
+    const list = elementAttribute(container, "boundElements");
 
-    this.mutate(container, {
-      boundElements: requiredElementAttribute(container, "boundElements").filter(
-        (b) => b.id !== id,
-      ),
-    });
+    if (list?.some((b) => b.id === id)) {
+      this.mutate(container, { boundElements: list.filter((b) => b.id !== id) });
+    }
   }
 
   private setLabel(container: El, label: string, author: Author) {
@@ -1679,11 +1640,8 @@ export class Scene {
     }
 
     if (el.type === "arrow" || el.type === "line") {
-      for (const end of [
-        elementAttribute(el, "startBinding"),
-        elementAttribute(el, "endBinding"),
-      ]) {
-        const n = end ? this.findElement(end.elementId) : undefined;
+      for (const side of ["startBinding", "endBinding"] as const) {
+        const n = this.boundTo(el, side);
 
         if (n) {
           this.removeBound(n, el.id);
@@ -1903,14 +1861,7 @@ export class Scene {
           height: m.height,
         });
 
-        if (elementAttribute(el, "frameId")) {
-          this.fitFrame(
-            requiredValue(
-              this.findElement(elementAttribute(el, "frameId")),
-              'this.findElement(elementAttribute(el, "frameId"))',
-            ),
-          );
-        }
+        this.fitFrameOf(el);
       } else {
         this.setLabel(el, o.label, author);
       }
@@ -1996,7 +1947,7 @@ export class Scene {
       }
     }
 
-    if (el.type === "frame" && (o.move || o.width || o.height)) {
+    if (o.move || o.width || o.height) {
       const w = o.width ?? el.width;
       const h = o.height ?? el.height;
 
@@ -2004,31 +1955,14 @@ export class Scene {
         ? this.place(o.move, w, h, null, new Set([el.id]))
         : { x: el.x, y: el.y, w, h };
 
-      this.moveFrameBy(el, box.x - el.x, box.y - el.y);
-
-      if (w !== el.width || h !== el.height) {
+      if (el.type === "frame") {
+        this.moveFrameBy(el, box.x - el.x, box.y - el.y);
         this.mutate(el, { width: w, height: h });
-      }
-
-      this.fitFrame(el);
-      this.grownFrames.add(el.id);
-    } else if (o.move || o.width || o.height) {
-      const w = o.width ?? el.width;
-      const h = o.height ?? el.height;
-
-      const box = o.move
-        ? this.place(o.move, w, h, null, new Set([el.id]))
-        : { x: el.x, y: el.y, w, h };
-
-      this.moveNode(el, box);
-
-      if (elementAttribute(el, "frameId")) {
-        this.fitFrame(
-          requiredValue(
-            this.findElement(elementAttribute(el, "frameId")),
-            'this.findElement(elementAttribute(el, "frameId"))',
-          ),
-        );
+        this.fitFrame(el);
+        this.grownFrames.add(el.id);
+      } else {
+        this.moveNode(el, box);
+        this.fitFrameOf(el);
       }
     }
 
@@ -2062,7 +1996,7 @@ export class Scene {
     let box: Box;
 
     if (kids.length) {
-      const u = requiredValue(unionBox(kids.map(boxOf)), "unionBox(kids.map(boxOf))");
+      const u = requiredValue(unionBox(kids.map(boxOf)), "contents bounds");
       box = { x: u.x - PAD, y: u.y - PAD, w: u.w + PAD * 2, h: u.h + PAD * 2 };
     } else {
       box = this.place(o.place, o.width ?? 800, o.height ?? 500, null);
@@ -2270,12 +2204,13 @@ export class Scene {
       const pts = elementPoints(a);
       const end = (p: Point) => this.nodeAt({ x: a.x + p[0], y: a.y + p[1] }, nodes0);
 
+      // A binding to a missing element stays as it is; only an unbound end looks for a node.
       const from = elementAttribute(a, "startBinding")
-        ? this.findElement(requiredElementAttribute(a, "startBinding").elementId)
+        ? this.boundTo(a, "startBinding")
         : end(pts[0]);
 
       const to = elementAttribute(a, "endBinding")
-        ? this.findElement(requiredElementAttribute(a, "endBinding").elementId)
+        ? this.boundTo(a, "endBinding")
         : end(requiredPoint(pts, -1));
 
       if (!from || !to || from.id === to.id) {
@@ -2316,14 +2251,9 @@ export class Scene {
         continue;
       }
 
-      const source = this.findElement(elementAttribute(arrow, "startBinding")?.elementId);
-      const target = this.findElement(elementAttribute(arrow, "endBinding")?.elementId);
-
-      const frame =
-        elementAttribute(source, "frameId") &&
-        elementAttribute(source, "frameId") === elementAttribute(target, "frameId")
-          ? this.findElement(elementAttribute(source, "frameId"))
-          : undefined;
+      const sourceFrame = elementAttribute(this.boundTo(arrow, "startBinding"), "frameId");
+      const targetFrame = elementAttribute(this.boundTo(arrow, "endBinding"), "frameId");
+      const frame = sourceFrame === targetFrame ? this.findElement(sourceFrame) : undefined;
 
       if (frame && inScope(frame.id) && elementAttribute(arrow, "frameId") !== frame.id) {
         this.setFrame(arrow, frame);
@@ -2534,7 +2464,7 @@ export class Scene {
 
       add(elementAttribute(e, "frameId"), {
         ids: [...ids],
-        box: () => requiredValue(unionBox(members.map(boxOf)), "unionBox(members.map(boxOf))"),
+        box: () => requiredValue(unionBox(members.map(boxOf)), "group bounds"),
         move: (dx, dy) => {
           for (const m of [...members, ...labels]) {
             this.mutate(m, { x: m.x + dx, y: m.y + dy });
@@ -2607,7 +2537,7 @@ export class Scene {
         const runs: El[][] = [[row[0]]];
 
         for (const e of row.slice(1)) {
-          requiredValue(runs.at(-1), "runs.at(-1)").push(e);
+          requiredValue(runs.at(-1), "current run").push(e);
 
           if (pinned(e)) {
             runs.push([e]);
@@ -2653,7 +2583,7 @@ export class Scene {
     }
 
     const ids = new Set(nodes.map((n) => n.id));
-    const before = requiredValue(unionBox(nodes.map(boxOf)), "unionBox(nodes.map(boxOf))");
+    const before = requiredValue(unionBox(nodes.map(boxOf)), "node bounds");
     const g = new graphlib.Graph();
     g.setGraph({
       rankdir: direction,
@@ -2695,11 +2625,7 @@ export class Scene {
 
   /** Add externally-converted elements (e.g. from Mermaid) as a block placed in free space. */
   addForeign(elements: El[], author: Author) {
-    const live = elements
-      .filter((e) => !e.isDeleted)
-      .toSorted((a, b) =>
-        (a.index ?? "") < (b.index ?? "") ? -1 : (a.index ?? "") > (b.index ?? "") ? 1 : 0,
-      );
+    const live = elements.filter((e) => !e.isDeleted).toSorted(byIndex);
 
     const u = unionBox(live.map(boxOf));
 
@@ -2772,18 +2698,24 @@ export class Scene {
       labelCounts.set(l, (labelCounts.get(l) ?? 0) + 1);
     }
 
-    const displayElement = (e: El) => {
+    const display = (e: El) => {
       const label = this.labelOf(e);
 
       return label && labelCounts.get(label) === 1 ? label : `${label || e.type}#${e.id}`;
     };
 
-    const display = (e: El | undefined) => (e ? displayElement(e) : undefined);
-
-    const hit = (p: Pt) => this.nodeAt(p, nodes);
-
     const edges: GraphEdge[] = [];
     const sketches: Sketch[] = [];
+
+    const sketch = (e: El): Sketch => ({
+      id: e.id,
+      type: e.type,
+      x: Math.round(e.x),
+      y: Math.round(e.y),
+      w: Math.round(e.width),
+      h: Math.round(e.height),
+      frame: frameName(elementAttribute(e, "frameId")),
+    });
 
     for (const e of live) {
       if (e.type !== "arrow" && e.type !== "line") {
@@ -2792,26 +2724,19 @@ export class Scene {
 
       const pts = elementPoints(e);
 
-      let from = elementAttribute(e, "startBinding")
-        ? this.findElement(requiredElementAttribute(e, "startBinding").elementId)
-        : undefined;
-
-      let to = elementAttribute(e, "endBinding")
-        ? this.findElement(requiredElementAttribute(e, "endBinding").elementId)
-        : undefined;
+      let from = this.boundTo(e, "startBinding");
+      let to = this.boundTo(e, "endBinding");
 
       let inferred = false;
 
       if (!from) {
-        from = hit({ x: e.x + pts[0][0], y: e.y + pts[0][1] });
+        from = this.nodeAt({ x: e.x + pts[0][0], y: e.y + pts[0][1] }, nodes);
         inferred ||= !!from;
       }
 
       if (!to) {
-        to = hit({
-          x: e.x + requiredPoint(pts, -1)[0],
-          y: e.y + requiredPoint(pts, -1)[1],
-        });
+        const [x, y] = requiredPoint(pts, -1);
+        to = this.nodeAt({ x: e.x + x, y: e.y + y }, nodes);
         inferred ||= !!to;
       }
 
@@ -2846,29 +2771,13 @@ export class Scene {
 
         edges.push(edge);
       } else {
-        sketches.push({
-          id: e.id,
-          type: e.type,
-          x: Math.round(e.x),
-          y: Math.round(e.y),
-          w: Math.round(e.width),
-          h: Math.round(e.height),
-          frame: frameName(elementAttribute(e, "frameId")),
-        });
+        sketches.push(sketch(e));
       }
     }
 
     for (const e of live) {
       if (e.type === "freedraw" || e.type === "image") {
-        sketches.push({
-          id: e.id,
-          type: e.type,
-          x: Math.round(e.x),
-          y: Math.round(e.y),
-          w: Math.round(e.width),
-          h: Math.round(e.height),
-          frame: frameName(elementAttribute(e, "frameId")),
-        });
+        sketches.push(sketch(e));
       }
     }
 
@@ -2899,8 +2808,8 @@ export class Scene {
           node.frame = frameName(elementAttribute(n, "frameId"));
         }
 
-        const fill =
-          elementAttribute(n, "customData")?.iconFill ?? elementAttribute(n, "backgroundColor");
+        const data = elementAttribute(n, "customData");
+        const fill = data?.iconFill ?? elementAttribute(n, "backgroundColor");
 
         if (fill && fill !== "transparent") {
           node.color = COLOR_NAMES[fill] ?? fill;
@@ -2908,15 +2817,15 @@ export class Scene {
 
         Object.assign(node, reportTextColor(this.boundText(n)));
 
-        if (elementAttribute(n, "customData")?.icon) {
-          node.icon = requiredElementAttribute(n, "customData").icon;
+        if (data?.icon) {
+          node.icon = data.icon;
         }
 
-        if (elementAttribute(n, "customData")?.kind) {
-          node.kind = requiredElementAttribute(n, "customData").kind;
+        if (data?.kind) {
+          node.kind = data.kind;
         }
 
-        if (elementAttribute(n, "customData")?.author === "agent") {
+        if (data?.author === "agent") {
           node.by = "agent";
         }
 

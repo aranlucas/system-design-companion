@@ -42,6 +42,15 @@ export async function requireOwner(env: Env, id: string, userId: string) {
   }
 }
 
+/** The diagram's row, unless it is missing or being deleted. */
+const activeDiagram = (env: Env, id: string) =>
+  env.DB.prepare(
+    `SELECT id, name, is_template, description FROM diagrams WHERE id = ?
+     AND NOT EXISTS (SELECT 1 FROM deleted_diagrams WHERE diagram_id = diagrams.id)`,
+  )
+    .bind(id)
+    .first<DiagramRow>();
+
 export async function ownedDiagram(
   env: Env,
   id: string,
@@ -51,12 +60,7 @@ export async function ownedDiagram(
     return null;
   }
 
-  return env.DB.prepare(
-    `SELECT id, name, is_template, description FROM diagrams WHERE id = ?
-     AND NOT EXISTS (SELECT 1 FROM deleted_diagrams WHERE diagram_id = diagrams.id)`,
-  )
-    .bind(id)
-    .first<DiagramRow>();
+  return activeDiagram(env, id);
 }
 
 /** Accept old bookmarks as identifiers only. Ignore every query parameter. */
@@ -104,15 +108,7 @@ export function parseDiagramCursor(value: string): DiagramCursor | null {
   }
 
   try {
-    const parsed = diagramCursorSchema.safeParse(JSON.parse(atob(value)));
-
-    if (!parsed.success) {
-      return null;
-    }
-
-    const cursor = parsed.data;
-
-    return { createdAt: cursor.createdAt, id: cursor.id };
+    return diagramCursorSchema.parse(JSON.parse(atob(value)));
   } catch {
     return null;
   }
@@ -199,12 +195,7 @@ export async function createDiagram(env: Env, name: string, template?: string, u
       throw new HTTPException(403, { message: "Template is not available to this account." });
     }
 
-    const row = await env.DB.prepare(
-      `SELECT id, name, is_template, description FROM diagrams WHERE id = ?
-       AND NOT EXISTS (SELECT 1 FROM deleted_diagrams WHERE diagram_id = diagrams.id)`,
-    )
-      .bind(template)
-      .first<DiagramRow>();
+    const row = await activeDiagram(env, template);
 
     if (!row?.is_template || !(await env.BUCKET.head(`templates/${template}.json`))) {
       throw new HTTPException(404, { message: "Template not found." });
@@ -347,13 +338,7 @@ export async function putFile(env: Env, diagramId: string, fileId: string, reque
   const bytes = await readBounded(request.body, MAX_FILE_BYTES);
   await env.BUCKET.put(key, bytes, { httpMetadata: { contentType: type } });
 
-  const active = await env.DB.prepare(
-    "SELECT id FROM diagrams WHERE id = ? AND NOT EXISTS (SELECT 1 FROM deleted_diagrams WHERE diagram_id = diagrams.id)",
-  )
-    .bind(diagramId)
-    .first<DiagramRow>();
-
-  if (!active) {
+  if (!(await activeDiagram(env, diagramId))) {
     await env.BUCKET.delete(key);
 
     return Response.json({ error: "Diagram deleted." }, { status: 410 });

@@ -2,8 +2,6 @@ import { editorTicket } from "./editor-access.ts";
 import { workspaceLibrarySchema } from "../shared/workspace-library.ts";
 import { storedElementsSchema } from "../shared/schemas.ts";
 
-const serverCapabilities = { tools: {}, prompts: {}, resources: {}, events: {} };
-
 import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { OpenAIUiResourceMetadataSchema, OpenAIUiToolMetadataSchema } from "@openai/mcp-extensions";
 import {
@@ -16,7 +14,7 @@ import { z } from "zod";
 import { COMPONENT_KINDS, COMPONENTS } from "../shared/components.ts";
 import { registerEvents } from "./events.ts";
 import type { McpPrincipal } from "./principal.ts";
-import { GEOMETRIES, type Op } from "../shared/scene.ts";
+import { GEOMETRIES } from "../shared/scene.ts";
 import { RUBRIC } from "./rubric.ts";
 import {
   createDiagram,
@@ -63,42 +61,14 @@ export async function handleMcp(request: Request, env: Env, principal: McpPrinci
   });
 }
 
-/** Tool and prompt arguments, as their input schemas validate them. */
-type OpenCanvasArgs = { diagram?: string; cursor?: string };
+// Held in a variable because `events` would fail the excess property check at the call.
+const capabilities = { tools: {}, prompts: {}, resources: {}, events: {} };
 
-type LibraryArgs = { cursor?: string };
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
-type DiagramArgs = { diagram: string };
+const ADDITIVE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 
-type CreateDiagramArgs = { name: string; template?: string };
-
-type GetSceneArgs = DiagramArgs & { format?: "graph" | "raw" };
-
-type ScreenshotArgs = DiagramArgs & { element_ids?: string[] };
-
-type PatchArgs = DiagramArgs & { ops: Op[]; summary?: string };
-
-type FrameArgs = DiagramArgs & { frame?: string };
-
-type LayoutArgs = FrameArgs & { direction?: "LR" | "TB" };
-
-type MermaidArgs = DiagramArgs & { source: string };
-
-type NameArgs = DiagramArgs & { name: string };
-
-type RestoreArgs = DiagramArgs & { snapshot_id: string };
-
-type TemplateArgs = NameArgs & { description?: string };
-
-type FocusArgs = DiagramArgs & {
-  targets: string[];
-  mode: "focus" | "point";
-  gesture: "dot" | "heart";
-};
-
-type ReviewArgs = { focus?: string };
-
-type EstimateArgs = { dau?: string; notes?: string };
+const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 
 const INSTRUCTIONS = `Collaborative Excalidraw canvas for system design. A human (and possibly an interviewer) edits the same canvas live in a browser tab.
 Workflow:
@@ -210,6 +180,15 @@ const diagramArg = z
   .string()
   .describe("the diagram's diagram URL (…/d/<id>) as given by the user or create_diagram");
 
+/** A tool result that carries its data both as text and as structured content. */
+const reply = <T extends object>(summary: string, data: T) => ({
+  content: [
+    { type: "text" as const, text: summary },
+    { type: "text" as const, text: JSON.stringify(data) },
+  ],
+  structuredContent: data,
+});
+
 const userMsg = (t: string) => ({
   messages: [{ role: "user" as const, content: { type: "text" as const, text: t } }],
 });
@@ -241,7 +220,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
       instructions: INSTRUCTIONS,
       // `events` is not in the SDK's ServerCapabilities type, but the discover
       // response advertises capabilities verbatim, so the key reaches the wire.
-      capabilities: serverCapabilities,
+      capabilities,
     },
   );
 
@@ -272,9 +251,9 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
       description:
         "Validate a diagram URL and get an overview. Pass the same link as `diagram` to every other tool.",
       inputSchema: z.object({ diagram: diagramArg }),
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: READ_ONLY,
     },
-    async ({ diagram }: DiagramArgs) => {
+    async ({ diagram }) => {
       const row = await pick(diagram);
       const info = await room(env, row.id).info();
 
@@ -287,16 +266,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
           : "No canvas tab is open; screenshots and mermaid import need one.",
       };
 
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Joined ${row.name}: ${info.elements} elements. ${data.note}`,
-          },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(`Joined ${row.name}: ${info.elements} elements. ${data.note}`, data);
     },
   );
 
@@ -304,7 +274,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
     "create_diagram",
     {
       scopeChallenge: requireScopes("mcp:read", "mcp:write"),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      annotations: ADDITIVE,
       description:
         "Create a new diagram (optionally from a template), join it, and return its diagram URL for the user to open.",
       inputSchema: z.object({
@@ -312,7 +282,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
         template: z.string().optional().describe("template id from list_templates"),
       }),
     },
-    async ({ name, template }: CreateDiagramArgs) => {
+    async ({ name, template }) => {
       const d = await createDiagram(env, name, template, principal.userId);
       const link = diagramUrl(origin, d.id);
 
@@ -322,13 +292,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
         note: "Pass this link as `diagram` to other tools, and give it to the user to open.",
       };
 
-      return {
-        content: [
-          { type: "text" as const, text: `Created ${d.name}. Open ${link}. ${data.note}` },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(`Created ${d.name}. Open ${link}. ${data.note}`, data);
     },
   );
 
@@ -349,9 +313,9 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
       description:
         "Read the canvas. format=graph (default): frames, nodes, edges (arrows resolved to node labels; inferred=true if the arrow only touches a node), standalone notes, and unstructured sketches. selected=true marks the user's current selection. format=raw: Excalidraw elements.",
       inputSchema: z.object({ diagram: diagramArg, format: z.enum(["graph", "raw"]).optional() }),
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: READ_ONLY,
     },
-    async ({ diagram, format }: GetSceneArgs) => {
+    async ({ diagram, format }) => {
       const d = await pick(diagram);
 
       const data =
@@ -359,13 +323,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
           ? { elements: await Promise.resolve(room(env, d.id).getRaw()) }
           : await room(env, d.id).getGraph();
 
-      return {
-        content: [
-          { type: "text" as const, text: `Retrieved ${format ?? "graph"} scene for ${d.name}.` },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(`Retrieved ${format ?? "graph"} scene for ${d.name}.`, data);
     },
   );
   server.registerTool(
@@ -384,9 +342,9 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
         url: z.string(),
         elements: z.array(z.record(z.string(), z.unknown())),
       }),
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: READ_ONLY,
     },
-    async ({ diagram }: DiagramArgs) => {
+    async ({ diagram }) => {
       const d = await pick(diagram);
       const elements = storedElementsSchema.parse(await Promise.resolve(room(env, d.id).getRaw()));
 
@@ -448,7 +406,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
     "editor_ticket",
     {
       description: "Start an owner-only editor session for this diagram.",
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      annotations: ADDITIVE,
       scopeChallenge: requireScopes("mcp:read", "mcp:write"),
       inputSchema: z.object({ diagram: diagramArg }),
       _meta: {
@@ -457,7 +415,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
         "openai/widgetAccessible": true,
       },
     },
-    async ({ diagram }: DiagramArgs) => {
+    async ({ diagram }) => {
       const selected = await pick(diagram);
       const ticket = await editorTicket(env, selected.id, principal);
 
@@ -472,7 +430,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
       icons: [{ src: `${origin}/icons/system-design-128.png`, mimeType: "image/png" }],
       inputSchema: z.object({ diagram: diagramArg.optional(), cursor: z.string().optional() }),
       outputSchema: workspaceLibrarySchema,
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: READ_ONLY,
       _meta: {
         ui: { resourceUri: WORKSPACE_URI, visibility: ["app"] },
         "openai/ui": OpenAIUiToolMetadataSchema.parse({
@@ -480,7 +438,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
         }),
       },
     },
-    async ({ diagram, cursor }: OpenCanvasArgs) => {
+    async ({ diagram, cursor }) => {
       let activeDiagram: string | undefined;
       let activeName: string | undefined;
 
@@ -509,10 +467,10 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
       description: "List the signed-in user's diagrams for the workspace chooser.",
       inputSchema: z.object({ cursor: z.string().optional() }),
       outputSchema: workspaceLibrarySchema,
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: READ_ONLY,
       _meta: { ui: { resourceUri: WORKSPACE_URI, visibility: ["app"] } },
     },
-    async ({ cursor }: LibraryArgs) => ({
+    async ({ cursor }) => ({
       content: [{ type: "text" as const, text: "Retrieved your diagrams." }],
       structuredContent: await library(cursor),
     }),
@@ -545,23 +503,15 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
       description:
         "What the user currently has selected in their canvas tab (and their viewport). Use this to resolve 'this', 'these', 'here'.",
       inputSchema: z.object({ diagram: diagramArg }),
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: READ_ONLY,
     },
-    async ({ diagram }: DiagramArgs) => {
+    async ({ diagram }) => {
       const data = await room(env, (await pick(diagram)).id).getSelection();
 
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: data.tabOpen
-              ? "Retrieved the current selection and viewport."
-              : "No canvas tab is open.",
-          },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(
+        data.tabOpen ? "Retrieved the current selection and viewport." : "No canvas tab is open.",
+        data,
+      );
     },
   );
 
@@ -579,9 +529,9 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
             "limit to these elements (e.g. a frame and its contents); default whole canvas",
           ),
       }),
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: READ_ONLY,
     },
-    async ({ diagram, element_ids }: ScreenshotArgs) => {
+    async ({ diagram, element_ids }) => {
       const shot = await room(env, (await pick(diagram)).id).screenshot(element_ids);
 
       return { content: [{ type: "image" as const, data: shot.base64, mimeType: shot.mimeType }] };
@@ -594,7 +544,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
     "apply_patch",
     {
       scopeChallenge: requireScopes("mcp:read", "mcp:write"),
-      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      annotations: DESTRUCTIVE,
       description:
         "Apply a batch of semantic edits. Ops run in order; later ops can use refs from earlier ones. A snapshot is taken first (undo with restore). Returns per-op results; failed ops don't abort the batch.",
       inputSchema: z.object({
@@ -611,20 +561,14 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
           ),
       }),
     },
-    async ({ diagram, ops, summary }: PatchArgs) => {
+    async ({ diagram, ops, summary }) => {
       const data = await room(env, (await pick(diagram)).id).applyPatch(ops, "agent", summary);
       const failed = data.results.filter((result) => !result.ok).length;
 
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Processed ${ops.length} operations: ${failed} failed, ${data.changed} elements changed.`,
-          },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(
+        `Processed ${ops.length} operations: ${failed} failed, ${data.changed} elements changed.`,
+        data,
+      );
     },
   );
 
@@ -632,7 +576,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
     "tidy",
     {
       scopeChallenge: requireScopes("mcp:read", "mcp:write"),
-      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      annotations: DESTRUCTIVE,
       description:
         "Non-destructive cleanup: attach loose items to the frame they sit in, wrap over-long notes, snap nearly-aligned boxes and even out their gaps, push apart overlaps with minimal moves (groups move whole), fit frames and separate overlapping frames. Never changes connections, labels or relative order. Snapshotted first when anything changes; returns counts of what it did. (apply_patch already tidies the frames it touches.)",
       inputSchema: z.object({
@@ -640,16 +584,10 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
         frame: z.string().optional().describe("only tidy this frame; default: whole diagram"),
       }),
     },
-    async ({ diagram, frame }: FrameArgs) => {
+    async ({ diagram, frame }) => {
       const data = await room(env, (await pick(diagram)).id).tidy(frame);
 
-      return {
-        content: [
-          { type: "text" as const, text: `Tidied the diagram: ${data.changed} elements changed.` },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(`Tidied the diagram: ${data.changed} elements changed.`, data);
     },
   );
 
@@ -657,7 +595,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
     "layout",
     {
       scopeChallenge: requireScopes("mcp:read", "mcp:write"),
-      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      annotations: DESTRUCTIVE,
       description:
         "Full re-layout (layered graph) that moves every node in scope. Only when the user explicitly asks to re-arrange; prefer tidy for cleanup.",
       inputSchema: z.object({
@@ -669,16 +607,10 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
           .describe("only lay out this frame's nodes; default: all nodes not in a frame"),
       }),
     },
-    async ({ diagram, direction, frame }: LayoutArgs) => {
+    async ({ diagram, direction, frame }) => {
       const data = await room(env, (await pick(diagram)).id).layout(direction ?? "LR", frame);
 
-      return {
-        content: [
-          { type: "text" as const, text: `Laid out the diagram: ${data.moved} nodes moved.` },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(`Laid out the diagram: ${data.moved} nodes moved.`, data);
     },
   );
 
@@ -686,21 +618,15 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
     "import_mermaid",
     {
       scopeChallenge: requireScopes("mcp:read", "mcp:write"),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      annotations: ADDITIVE,
       description:
         "Draw a Mermaid flowchart/sequence diagram onto free canvas space (rendered by the user's tab). Good for sketching many nodes at once.",
       inputSchema: z.object({ diagram: diagramArg, source: z.string().min(1).max(100_000) }),
     },
-    async ({ diagram, source }: MermaidArgs) => {
+    async ({ diagram, source }) => {
       const data = await room(env, (await pick(diagram)).id).importMermaid(source);
 
-      return {
-        content: [
-          { type: "text" as const, text: `Imported Mermaid: ${data.added} elements added.` },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(`Imported Mermaid: ${data.added} elements added.`, data);
     },
   );
 
@@ -710,23 +636,14 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
     "snapshot",
     {
       scopeChallenge: requireScopes("mcp:read", "mcp:write"),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      annotations: ADDITIVE,
       description: "Save a named version of the diagram.",
       inputSchema: z.object({ diagram: diagramArg, name: z.string() }),
     },
-    async ({ diagram, name }: NameArgs) => {
+    async ({ diagram, name }) => {
       const data = await room(env, (await pick(diagram)).id).snapshot(name, "named");
 
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Saved snapshot ${data.name} with ${data.elements} elements.`,
-          },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(`Saved snapshot ${data.name} with ${data.elements} elements.`, data);
     },
   );
 
@@ -736,21 +653,12 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
       description:
         "Versions, newest first: up to 50 named checkpoints and the 30 latest automatic ones (auto = taken before each agent edit).",
       inputSchema: z.object({ diagram: diagramArg }),
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: READ_ONLY,
     },
-    async ({ diagram }: DiagramArgs) => {
+    async ({ diagram }) => {
       const data = { snapshots: await room(env, (await pick(diagram)).id).listSnapshots() };
 
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Found ${data.snapshots.length} snapshots, newest first.`,
-          },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(`Found ${data.snapshots.length} snapshots, newest first.`, data);
     },
   );
 
@@ -758,24 +666,18 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
     "restore",
     {
       scopeChallenge: requireScopes("mcp:read", "mcp:write"),
-      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      annotations: DESTRUCTIVE,
       description:
         "Restore the diagram to a snapshot (itself snapshotted first, so restore is undoable).",
       inputSchema: z.object({ diagram: diagramArg, snapshot_id: z.string() }),
     },
-    async ({ diagram, snapshot_id }: RestoreArgs) => {
+    async ({ diagram, snapshot_id }) => {
       const data = await room(env, (await pick(diagram)).id).restore(snapshot_id);
 
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Restored snapshot ${data.restored}. Undo with snapshot ${data.undoSnapshotId}.`,
-          },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(
+        `Restored snapshot ${data.restored}. Undo with snapshot ${data.undoSnapshotId}.`,
+        data,
+      );
     },
   );
 
@@ -784,18 +686,12 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
     {
       description: "Starter layouts usable with create_diagram.",
       inputSchema: z.object({}),
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: READ_ONLY,
     },
     async () => {
       const data = { templates: await listTemplates(env, principal.userId) };
 
-      return {
-        content: [
-          { type: "text" as const, text: `Found ${data.templates.length} templates.` },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(`Found ${data.templates.length} templates.`, data);
     },
   );
 
@@ -803,7 +699,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
     "save_as_template",
     {
       scopeChallenge: requireScopes("mcp:read", "mcp:write"),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      annotations: ADDITIVE,
       description: "Save the current diagram as a reusable template.",
       inputSchema: z.object({
         diagram: diagramArg,
@@ -811,7 +707,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
         description: z.string().optional(),
       }),
     },
-    async ({ diagram, name, description }: TemplateArgs) => {
+    async ({ diagram, name, description }) => {
       const data = await saveAsTemplate(
         env,
         (await pick(diagram)).id,
@@ -820,13 +716,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
         principal.userId,
       );
 
-      return {
-        content: [
-          { type: "text" as const, text: `Saved template ${data.name}.` },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(`Saved template ${data.name}.`, data);
     },
   );
 
@@ -834,7 +724,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
     "focus_view",
     {
       scopeChallenge: requireScopes("mcp:read", "mcp:write"),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      annotations: ADDITIVE,
       description:
         "Direct the most recently active subscriber's open diagram tab to components or a frame. mode=focus pans/zooms and briefly highlights the target; mode=point shows a temporary laser-style marker without moving the viewport. Returns visible=false if a point target is offscreen (use focus to bring it into view). Does not change the diagram, selection, or history. Requires an open tab.",
       inputSchema: z.object({
@@ -849,21 +739,15 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
           ),
       }),
     },
-    async ({ diagram, targets, mode, gesture }: FocusArgs) => {
+    async ({ diagram, targets, mode, gesture }) => {
       const data = await room(env, (await pick(diagram)).id).focusView(targets, mode, gesture);
 
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: data.visible
-              ? `${data.mode === "focus" ? "Focused on" : "Pointed at"} ${data.elementIds.length} targets.`
-              : "The point target is offscreen; use focus mode to bring it into view.",
-          },
-          { type: "text" as const, text: JSON.stringify(data) },
-        ],
-        structuredContent: data,
-      };
+      return reply(
+        data.visible
+          ? `${data.mode === "focus" ? "Focused on" : "Pointed at"} ${data.elementIds.length} targets.`
+          : "The point target is offscreen; use focus mode to bring it into view.",
+        data,
+      );
     },
   );
 
@@ -910,7 +794,7 @@ export function buildServer(env: Env, ctx: McpRequestContext, principal: McpPrin
         focus: z.string().optional().describe("e.g. 'scaling the write path'"),
       }),
     },
-    ({ focus }: ReviewArgs) =>
+    ({ focus }) =>
       userMsg(`Review my system design on the shared canvas${focus ? `, focusing on: ${focus}` : ""}.
 1. Call get_scene, and get_screenshot if there are sketches or the layout matters.
 2. Judge it against this rubric:\n\n${RUBRIC}
@@ -939,7 +823,7 @@ Do not edit the canvas unless I ask.`),
         notes: z.string().optional().describe("read/write ratio, payload sizes, retention, …"),
       }),
     },
-    ({ dau, notes }: EstimateArgs) =>
+    ({ dau, notes }) =>
       userMsg(`Do back-of-envelope estimates for the system on the canvas (read it with get_scene first).
 Inputs: DAU=${dau ?? "infer a reasonable number and say so"}; ${notes ?? "infer other inputs and state assumptions"}.
 Compute: read QPS and write QPS (avg and peak ~2-3x), storage per year, bandwidth, cache size (hot 20%), and the number of servers/shards implied. Use round numbers and show the arithmetic in one line each.

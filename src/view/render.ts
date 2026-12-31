@@ -1,5 +1,5 @@
 import { requiredValue } from "../shared/required-value.ts";
-import { elementAttribute, requiredElementAttribute } from "../shared/element-attributes.ts";
+import { elementAttribute } from "../shared/element-attributes.ts";
 import { pointListSchema } from "../shared/schemas.ts";
 // Draws Excalidraw elements as a static, hand-drawn SVG (rough.js), without bundling Excalidraw.
 import rough from "roughjs";
@@ -73,30 +73,23 @@ function bounds(els: El[]) {
 function roughOptions(e: El): Options {
   const sw = elementAttribute(e, "strokeWidth") ?? 2;
 
-  const filled =
-    elementAttribute(e, "backgroundColor") &&
-    elementAttribute(e, "backgroundColor") !== "transparent";
+  const background = elementAttribute(e, "backgroundColor");
+  const strokeStyle = elementAttribute(e, "strokeStyle");
+  const roughness = elementAttribute(e, "roughness") ?? 1;
 
   return {
     seed: elementAttribute(e, "seed") ?? 1,
-    roughness: elementAttribute(e, "roughness") ?? 1,
+    roughness,
     stroke: elementAttribute(e, "strokeColor") ?? "#1e1e1e",
     strokeWidth: sw,
-    fill: filled ? elementAttribute(e, "backgroundColor") : undefined,
-    fillStyle:
-      elementAttribute(e, "fillStyle") === "cross-hatch"
-        ? "cross-hatch"
-        : (elementAttribute(e, "fillStyle") ?? "hachure"),
+    fill: background && background !== "transparent" ? background : undefined,
+    fillStyle: elementAttribute(e, "fillStyle") ?? "hachure",
     fillWeight: sw / 2,
     hachureGap: sw * 4,
     strokeLineDash:
-      elementAttribute(e, "strokeStyle") === "dashed"
-        ? [8, 8 + sw]
-        : elementAttribute(e, "strokeStyle") === "dotted"
-          ? [1.5, 6 + sw]
-          : undefined,
-    disableMultiStroke: elementAttribute(e, "strokeStyle") !== "solid",
-    preserveVertices: (elementAttribute(e, "roughness") ?? 1) < 2,
+      strokeStyle === "dashed" ? [8, 8 + sw] : strokeStyle === "dotted" ? [1.5, 6 + sw] : undefined,
+    disableMultiStroke: strokeStyle !== "solid",
+    preserveVertices: roughness < 2,
   };
 }
 
@@ -193,9 +186,9 @@ function drawText(e: El, byId: Map<string, El>, fits: (() => void)[]): SVGGEleme
   const lh = fontSize * (elementAttribute(e, "lineHeight") ?? 1.25);
   const lines = (elementAttribute(e, "text") ?? "").split("\n");
 
-  const container = elementAttribute(e, "containerId")
-    ? byId.get(requiredElementAttribute(e, "containerId"))
-    : undefined;
+  const container = byId.get(elementAttribute(e, "containerId") ?? "");
+  const onLine = container?.type === "arrow" || container?.type === "line";
+  const align = elementAttribute(e, "textAlign");
 
   // Bound labels are positioned by the canvas tab, which may be closed, so centre them ourselves.
   let anchor: "start" | "middle" | "end" = "start";
@@ -203,10 +196,9 @@ function drawText(e: El, byId: Map<string, El>, fits: (() => void)[]): SVGGEleme
   let top = e.y;
 
   if (container) {
-    const [cx, cy] =
-      container.type === "arrow" || container.type === "line"
-        ? midpoint(absPoints(container))
-        : [container.x + container.width / 2, container.y + container.height / 2];
+    const [cx, cy] = onLine
+      ? midpoint(absPoints(container))
+      : [container.x + container.width / 2, container.y + container.height / 2];
 
     anchor = "middle";
     x = cx;
@@ -214,7 +206,7 @@ function drawText(e: El, byId: Map<string, El>, fits: (() => void)[]): SVGGEleme
       ? container.y + container.height - lines.length * lh - 5
       : cy - (lines.length * lh) / 2;
 
-    if (container.type === "arrow" || container.type === "line") {
+    if (onLine) {
       g.append(
         node("rect", {
           x: cx - e.width / 2 - 4,
@@ -225,10 +217,10 @@ function drawText(e: El, byId: Map<string, El>, fits: (() => void)[]): SVGGEleme
         }),
       );
     }
-  } else if (elementAttribute(e, "textAlign") === "center") {
+  } else if (align === "center") {
     anchor = "middle";
     x = e.x + e.width / 2;
-  } else if (elementAttribute(e, "textAlign") === "right") {
+  } else if (align === "right") {
     anchor = "end";
     x = e.x + e.width;
   }
@@ -332,12 +324,14 @@ function drawPrimitive(
           : rc.linearPath(pts, { ...o, fill: undefined });
 
       const out = [line];
+      const endHead = elementAttribute(e, "endArrowhead");
+      const startHead = elementAttribute(e, "startArrowhead");
 
-      if (elementAttribute(e, "endArrowhead")) {
+      if (endHead) {
         out.push(
           ...arrowhead(
             rc,
-            requiredElementAttribute(e, "endArrowhead"),
+            endHead,
             requiredValue(pts.at(-1), "pts.at(-1)"),
             requiredValue(pts.at(-2), "pts.at(-2)"),
             o,
@@ -345,10 +339,8 @@ function drawPrimitive(
         );
       }
 
-      if (elementAttribute(e, "startArrowhead")) {
-        out.push(
-          ...arrowhead(rc, requiredElementAttribute(e, "startArrowhead"), pts[0], pts[1], o),
-        );
+      if (startHead) {
+        out.push(...arrowhead(rc, startHead, pts[0], pts[1], o));
       }
 
       return out;
@@ -428,14 +420,17 @@ export function renderScene(svg: SVGSVGElement, elements: El[]) {
     const g = node("g");
     g.append(...(Array.isArray(drawn) ? drawn : [drawn]));
 
-    if ((elementAttribute(e, "opacity") ?? 100) < 100) {
-      g.setAttribute("opacity", String(requiredElementAttribute(e, "opacity") / 100));
+    const opacity = elementAttribute(e, "opacity") ?? 100;
+    const angle = elementAttribute(e, "angle");
+
+    if (opacity < 100) {
+      g.setAttribute("opacity", String(opacity / 100));
     }
 
-    if (elementAttribute(e, "angle")) {
+    if (angle) {
       g.setAttribute(
         "transform",
-        `rotate(${(requiredElementAttribute(e, "angle") * 180) / Math.PI} ${e.x + e.width / 2} ${e.y + e.height / 2})`,
+        `rotate(${(angle * 180) / Math.PI} ${e.x + e.width / 2} ${e.y + e.height / 2})`,
       );
     }
 

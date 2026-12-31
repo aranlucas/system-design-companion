@@ -1,9 +1,8 @@
 import { embeddedHostOrigin, isEmbeddedHostMessage } from "../shared/embedded-canvas.ts";
-import { isApiFailure } from "./validation.ts";
 import { z } from "zod/mini";
 import { errorMessage } from "../shared/errors.ts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getJson } from "./queries.ts";
+import { getJson, postJson } from "./queries.ts";
 import {
   CommandPalette,
   DefaultSidebar,
@@ -18,7 +17,6 @@ import "@excalidraw/excalidraw/index.css";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { lazy, Suspense, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { useCanvasRoom } from "./canvas-room.tsx";
-import { apiErrorMessage } from "./api-error.ts";
 import { tidyFrames } from "./tidy-frames.ts";
 import { downloadCopy } from "./download-copy.ts";
 import { CopyRow } from "./copy-row.tsx";
@@ -63,13 +61,7 @@ interface VersionsPanelProps {
   flash: (m: string) => void;
 }
 
-interface Snapshot {
-  id: string;
-  name: string;
-  kind: "auto" | "named";
-  createdAt: number;
-  elements: number;
-}
+type Snapshot = z.infer<typeof snapshotsSchema>[number];
 
 const icon = (d: string) => (
   <svg
@@ -177,7 +169,7 @@ function useCanvasActions(
 
   const openRename = () => apiRef.current?.toggleSidebar({ name: "rename", force: true });
 
-  const tidy = async () => {
+  const runTidy = async () => {
     const api = apiRef.current;
 
     if (!api) {
@@ -192,29 +184,23 @@ function useCanvasActions(
       return;
     }
 
-    const r = await fetch(`/api/d/${id}/tidy`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ frames }),
-    });
+    const response = await postJson(
+      `/api/d/${id}/tidy`,
+      JSON.stringify({ frames }),
+      "Could not tidy the diagram.",
+    );
 
-    const body: unknown = await r.json();
-
-    if (!r.ok) {
-      flash(
-        `Tidy failed: ${apiErrorMessage(isApiFailure(body) ? body : {}, "Could not tidy the diagram.")}`,
-      );
-
-      return;
-    }
-
-    const d = tidyResultSchema.parse(body);
+    const d = tidyResultSchema.parse(await response.json());
     const where = frames.length ? "Selection" : "Diagram";
     flash(
       d.changed
         ? `${where} tidied: ${tidySummary(d)}. Undo in Versions.`
         : `${where} is already tidy`,
     );
+  };
+
+  const tidy = () => {
+    runTidy().catch((failure) => flash(`Tidy failed: ${errorMessage(failure)}`));
   };
 
   const shareLink = linkFor(id);
@@ -310,6 +296,12 @@ export function Canvas({ id }: CanvasProps) {
     flash,
   );
 
+  const onInterviewerToggle = (isOpen: boolean) => {
+    if (isOpen) {
+      setInterviewerOpened(true);
+    }
+  };
+
   // Stays while work exists only in this tab; the closed dialog can be dismissed.
   const unsavedReason = isFull
     ? "Diagram is full. Your latest changes are not saved."
@@ -384,11 +376,7 @@ export function Canvas({ id }: CanvasProps) {
           <div className="row">
             <Sidebar.Trigger
               name="interviewer"
-              onToggle={(isOpen) => {
-                if (isOpen) {
-                  setInterviewerOpened(true);
-                }
-              }}
+              onToggle={onInterviewerToggle}
               title="Open interviewer"
             >
               Interviewer
@@ -408,13 +396,7 @@ export function Canvas({ id }: CanvasProps) {
               Interviewer
             </MainMenu.Item>
             <MainMenu.Item onSelect={openRename}>Rename diagram</MainMenu.Item>
-            <MainMenu.Item
-              onSelect={() => {
-                tidy().catch((failure) => flash(errorMessage(failure)));
-              }}
-            >
-              Tidy layout
-            </MainMenu.Item>
+            <MainMenu.Item onSelect={tidy}>Tidy layout</MainMenu.Item>
             <MainMenu.Item onSelect={() => open("versions")}>Versions</MainMenu.Item>
             <MainMenu.Item onSelect={() => open("share")}>Connect agent</MainMenu.Item>
             {embeddedOrigin && (
@@ -444,9 +426,7 @@ export function Canvas({ id }: CanvasProps) {
               label: "Tidy layout",
               category: "App",
               keywords: ["overlap", "align"],
-              perform: () => {
-                tidy().catch((failure) => flash(errorMessage(failure)));
-              },
+              perform: tidy,
             },
             {
               label: "Versions",
@@ -514,22 +494,12 @@ export function Canvas({ id }: CanvasProps) {
             <button
               type="button"
               className="sidebar-trigger"
-              onClick={() => {
-                tidy().catch((failure) => flash(errorMessage(failure)));
-              }}
+              onClick={tidy}
               title="Fix overlaps, alignment and frames; only the selected frames when something is selected (undo via Versions)"
             >
               Tidy
             </button>
-            <Sidebar.Trigger
-              name="interviewer"
-              onToggle={(isOpen) => {
-                if (isOpen) {
-                  setInterviewerOpened(true);
-                }
-              }}
-              title="Interviewer"
-            >
+            <Sidebar.Trigger name="interviewer" onToggle={onInterviewerToggle} title="Interviewer">
               Interviewer
             </Sidebar.Trigger>
             <Sidebar.Trigger name="default" tab="versions" title="Versions">
@@ -649,21 +619,13 @@ function RenamePanel({ name, id, onRenamed }: RenamePanelProps) {
 
   const rename = useMutation({
     mutationFn: async (newName: string) => {
-      const response = await fetch(`/api/d/${id}/rename`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: newName }),
-      });
+      const response = await postJson(
+        `/api/d/${id}/rename`,
+        JSON.stringify({ name: newName }),
+        "Could not rename the diagram.",
+      );
 
-      const body: unknown = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          apiErrorMessage(isApiFailure(body) ? body : {}, "Could not rename the diagram."),
-        );
-      }
-
-      return renameResultSchema.parse(body).name;
+      return renameResultSchema.parse(await response.json()).name;
     },
     onSuccess: (savedName) => {
       queryClient.setQueryData(["diagram", id], { id, name: savedName });
@@ -748,9 +710,11 @@ function tidySummary(d: TidyResult) {
   return parts.join(" · ") || `${String(d.changed)} changes`;
 }
 
-type VersionPayload = { name: string } | { snapshotId: string };
-
-type VersionChange = { path: string; body: VersionPayload };
+type VersionChange = {
+  path: string;
+  body: { name: string } | { snapshotId: string };
+  done: () => void;
+};
 
 function VersionsPanel({ id, flash }: VersionsPanelProps) {
   const queryClient = useQueryClient();
@@ -766,34 +730,14 @@ function VersionsPanel({ id, flash }: VersionsPanelProps) {
   const snaps = snapshots.data;
 
   const mutation = useMutation({
-    mutationFn: async ({ path, body }: VersionChange) => {
-      const response = await fetch(`/api/d/${id}${path}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-
-      const result: unknown = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          apiErrorMessage(isApiFailure(result) ? result : {}, "Could not save this change."),
-        );
-      }
+    mutationFn: ({ path, body }: VersionChange) =>
+      postJson(`/api/d/${id}${path}`, JSON.stringify(body), "Could not save this change."),
+    onSuccess: async (_result, { done }) => {
+      await queryClient.invalidateQueries({ queryKey });
+      done();
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
     onError: (error) => flash(error.message),
   });
-
-  const post = async (path: string, body: VersionPayload) => {
-    try {
-      await mutation.mutateAsync({ path, body });
-
-      return true;
-    } catch {
-      return false;
-    }
-  };
 
   return (
     <div className="sd-panel">
@@ -804,16 +748,15 @@ function VersionsPanel({ id, flash }: VersionsPanelProps) {
       <form
         className="row"
         onSubmit={(e) => {
-          (async () => {
-            e.preventDefault();
-
-            if (!(await post("/snapshots", { name: label || "checkpoint" }))) {
-              return;
-            }
-
-            setLabel("");
-            flash("Saved version");
-          })().catch((failure) => flash(errorMessage(failure)));
+          e.preventDefault();
+          mutation.mutate({
+            path: "/snapshots",
+            body: { name: label || "checkpoint" },
+            done: () => {
+              setLabel("");
+              flash("Saved version");
+            },
+          });
         }}
       >
         <input
@@ -829,27 +772,21 @@ function VersionsPanel({ id, flash }: VersionsPanelProps) {
       <form
         className="row"
         onSubmit={(e) => {
-          (async () => {
-            e.preventDefault();
-            const field = e.currentTarget.elements.namedItem("tpl");
+          e.preventDefault();
+          const field = e.currentTarget.elements.namedItem("tpl");
 
-            if (!(field instanceof HTMLInputElement)) {
-              throw new TypeError("Template name field is missing");
-            }
+          if (!(field instanceof HTMLInputElement) || !field.value.trim()) {
+            return;
+          }
 
-            const input = field.value.trim();
-
-            if (!input) {
-              return;
-            }
-
-            if (!(await post("/template", { name: input }))) {
-              return;
-            }
-
-            flash("Saved as template");
-            field.value = "";
-          })().catch((failure) => flash(errorMessage(failure)));
+          mutation.mutate({
+            path: "/template",
+            body: { name: field.value.trim() },
+            done: () => {
+              flash("Saved as template");
+              field.value = "";
+            },
+          });
         }}
       >
         <input name="tpl" aria-label="Template name" placeholder="Save as template…" />
@@ -893,15 +830,13 @@ function VersionsPanel({ id, flash }: VersionsPanelProps) {
             <button
               type="button"
               disabled={mutation.isPending}
-              onClick={() => {
-                (async () => {
-                  if (!(await post("/restore", { snapshotId: s.id }))) {
-                    return;
-                  }
-
-                  flash(`Restored "${s.name}"`);
-                })().catch((failure) => flash(errorMessage(failure)));
-              }}
+              onClick={() =>
+                mutation.mutate({
+                  path: "/restore",
+                  body: { snapshotId: s.id },
+                  done: () => flash(`Restored "${s.name}"`),
+                })
+              }
             >
               Restore
             </button>

@@ -1,4 +1,3 @@
-import { requiredValue } from "../shared/required-value.ts";
 import { sceneDataSchema } from "../shared/schemas.ts";
 import { errorMessage } from "../shared/errors.ts";
 // MCP App view shown for get_scene: a live-ish picture of the shared canvas inside the chat.
@@ -20,40 +19,29 @@ interface SceneData {
 
 const POLL_MS = 4000;
 
-const byId = (id: string) =>
-  requiredValue(document.querySelector(`#${id}`), "document.querySelector(`#${id}`)");
+type ElementConstructor<T extends Element> = new () => T;
 
-const title = byId("title");
-
-const status = byId("status");
-
-function requireSvg(id: string): SVGSVGElement {
+function requiredElement<T extends Element>(id: string, ctor: ElementConstructor<T>): T {
   const element = document.querySelector(`#${id}`);
 
-  if (!(element instanceof SVGSVGElement)) {
-    throw new TypeError(`Missing SVG: ${id}`);
+  if (!(element instanceof ctor)) {
+    throw new TypeError(`Missing ${id} element`);
   }
 
   return element;
 }
 
-function requireButton(id: string): HTMLButtonElement {
-  const element = document.querySelector(`#${id}`);
+const title = requiredElement("title", Element);
 
-  if (!(element instanceof HTMLButtonElement)) {
-    throw new TypeError(`Missing button: ${id}`);
-  }
+const status = requiredElement("status", Element);
 
-  return element;
-}
+const svg = requiredElement("scene", SVGSVGElement);
 
-const svg = requireSvg("scene");
+const refreshBtn = requiredElement("refresh", HTMLButtonElement);
 
-const refreshBtn = requireButton("refresh");
+const openBtn = requiredElement("open", HTMLButtonElement);
 
-const openBtn = requireButton("open");
-
-const fullBtn = requireButton("full");
+const fullBtn = requiredElement("full", HTMLButtonElement);
 
 const host = createViewHost();
 
@@ -118,6 +106,12 @@ async function load() {
   }
 }
 
+function refresh() {
+  load().catch((failure) => {
+    status.textContent = errorMessage(failure);
+  });
+}
+
 function setDisplayMode(mode: string) {
   displayMode = mode;
   document.body.dataset.mode = mode;
@@ -126,13 +120,7 @@ function setDisplayMode(mode: string) {
   clearInterval(poll);
 
   if (mode === "fullscreen") {
-    poll = setInterval(
-      () =>
-        load().catch((failure) => {
-          status.textContent = errorMessage(failure);
-        }),
-      POLL_MS,
-    );
+    poll = setInterval(refresh, POLL_MS);
   }
 }
 
@@ -145,9 +133,7 @@ function setDiagram(link: string) {
     title.textContent = "Diagram";
     status.textContent = "Loading…";
     openBtn.hidden = true;
-    load().catch((failure) => {
-      status.textContent = errorMessage(failure);
-    });
+    refresh();
   }
 }
 
@@ -172,39 +158,23 @@ function applyContext(ctx: McpUiHostContext) {
   }
 }
 
-refreshBtn.addEventListener("click", () => {
-  load().catch((failure) => {
-    status.textContent = errorMessage(failure);
-  });
-});
+refreshBtn.addEventListener("click", refresh);
 
 openBtn.addEventListener("click", () => {
-  (async () => {
-    try {
-      if (data) {
-        await host.openLink(data.url);
-      }
-    } catch (error) {
-      status.textContent = errorMessage(error);
-    }
-  })().catch((failure) => {
-    status.textContent = errorMessage(failure);
-  });
+  if (data) {
+    host.openLink(data.url).catch((failure) => {
+      status.textContent = errorMessage(failure);
+    });
+  }
 });
 
 fullBtn.addEventListener("click", () => {
-  (async () => {
-    const want = displayMode === "fullscreen" ? "inline" : "fullscreen";
-
-    try {
-      const { mode } = await host.requestDisplayMode(want);
-      setDisplayMode(mode);
-    } catch (error) {
-      status.textContent = errorMessage(error);
-    }
-  })().catch((failure) => {
-    status.textContent = errorMessage(failure);
-  });
+  host
+    .requestDisplayMode(displayMode === "fullscreen" ? "inline" : "fullscreen")
+    .then(({ mode }) => setDisplayMode(mode))
+    .catch((failure) => {
+      status.textContent = errorMessage(failure);
+    });
 });
 
 window.addEventListener("pagehide", () => {
