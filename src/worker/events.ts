@@ -57,23 +57,6 @@ interface EventType {
   payloadSchema: z.core.JSONSchema.JSONSchema;
 }
 
-/** A stored webhook subscription. The secret is the client's, chosen at subscribe time. */
-interface Subscription {
-  id: string;
-  userId: string;
-  authorizationId: string;
-  resource: string;
-  keyHash: string;
-  previousSecret: string | null;
-  previousSecretUntil: number;
-  eventName: string;
-  diagramId: string;
-  callbackUrl: string;
-  secret: string;
-  includeAgent: boolean;
-  expiresAt: number;
-}
-
 /** The body POSTed to a callback: an event occurrence, or a control envelope. */
 export interface DiagramEventData {
   diagram_id: string;
@@ -100,7 +83,8 @@ type DeliveryBody =
       cursor: null;
     };
 
-type SubscriptionRow = {
+/** A stored webhook subscription. The secret is the client's, chosen at subscribe time. */
+type Subscription = {
   id: string;
   user_id: string;
   authorization_id: string;
@@ -271,18 +255,18 @@ async function subscribe(env: Env, principal: McpPrincipal, params: SubscribeReq
 
   const sub: Subscription = {
     id: await subscriptionId(principal, url, params.name, diagramId, keyHash, includeAgent),
-    userId: principal.userId,
-    authorizationId: principal.authorizationId,
+    user_id: principal.userId,
+    authorization_id: principal.authorizationId,
     resource: principal.resource,
-    keyHash,
-    previousSecret: null,
-    previousSecretUntil: 0,
-    eventName: params.name,
-    diagramId,
-    callbackUrl: url,
+    key_hash: keyHash,
+    previous_secret: null,
+    previous_secret_until: 0,
+    event_name: params.name,
+    diagram_id: diagramId,
+    callback_url: url,
     secret,
-    includeAgent,
-    expiresAt: Date.now() + grantTtl(params.ttlMs),
+    include_agent: includeAgent ? 1 : 0,
+    expires_at: Date.now() + grantTtl(params.ttlMs),
   };
 
   // Proving the endpoint wants deliveries stops an attacker using this server to
@@ -301,14 +285,14 @@ async function subscribe(env: Env, principal: McpPrincipal, params: SubscribeReq
 
   const previous = await env.DB.prepare("SELECT * FROM mcp_event_subscriptions WHERE id = ?")
     .bind(sub.id)
-    .first<SubscriptionRow>();
+    .first<Subscription>();
 
   if (previous?.secret !== secret && previous && previous.expires_at > Date.now()) {
-    sub.previousSecret = previous.secret;
-    sub.previousSecretUntil = Date.now() + 5 * 60 * 1000;
+    sub.previous_secret = previous.secret;
+    sub.previous_secret_until = Date.now() + 5 * 60 * 1000;
   } else if (previous?.previous_secret_until && previous.previous_secret_until > Date.now()) {
-    sub.previousSecret = previous.previous_secret;
-    sub.previousSecretUntil = previous.previous_secret_until;
+    sub.previous_secret = previous.previous_secret;
+    sub.previous_secret_until = previous.previous_secret_until;
   }
 
   await env.DB.prepare(
@@ -321,24 +305,24 @@ async function subscribe(env: Env, principal: McpPrincipal, params: SubscribeReq
   )
     .bind(
       sub.id,
-      sub.userId,
-      sub.eventName,
-      sub.diagramId,
-      sub.callbackUrl,
+      sub.user_id,
+      sub.event_name,
+      sub.diagram_id,
+      sub.callback_url,
       sub.secret,
-      sub.includeAgent ? 1 : 0,
-      sub.expiresAt,
-      sub.authorizationId,
+      sub.include_agent,
+      sub.expires_at,
+      sub.authorization_id,
       sub.resource,
-      sub.keyHash,
-      sub.previousSecret,
-      sub.previousSecretUntil,
+      sub.key_hash,
+      sub.previous_secret,
+      sub.previous_secret_until,
     )
     .run();
 
   return {
     id: sub.id,
-    refreshBefore: new Date(sub.expiresAt).toISOString(),
+    refreshBefore: new Date(sub.expires_at).toISOString(),
     // No event log, so there is nothing to resume from.
     cursor: null,
     truncated: false,
@@ -429,7 +413,7 @@ export async function deliverDiagramEvent(
     subs.map(async (sub) => {
       // Agent edits are withheld unless this subscriber asked for them, so an
       // agent never reacts to the change it just made.
-      if (name === "diagram.changed" && data.origin === "agent" && !sub.includeAgent) {
+      if (name === "diagram.changed" && data.origin === "agent" && sub.include_agent !== 1) {
         return;
       }
 
@@ -446,30 +430,12 @@ async function subscriptionsFor(env: Env, diagramId: string, name: string) {
       WHERE diagram_id = ? AND event_name = ? AND expires_at > ?`,
   )
     .bind(diagramId, name, Date.now())
-    .all<SubscriptionRow>();
+    .all<Subscription>();
 
-  return results.map(rowToSubscription);
+  return results;
 }
 
-function rowToSubscription(row: SubscriptionRow): Subscription {
-  return {
-    id: row.id,
-    userId: row.user_id,
-    authorizationId: row.authorization_id,
-    resource: row.resource,
-    keyHash: row.key_hash,
-    previousSecret: row.previous_secret,
-    previousSecretUntil: row.previous_secret_until,
-    eventName: row.event_name,
-    diagramId: row.diagram_id,
-    callbackUrl: row.callback_url,
-    secret: row.secret,
-    includeAgent: row.include_agent === 1,
-    expiresAt: row.expires_at,
-  };
-}
-
-async function sendWithBackoff(env: Env, sub: Subscription, body: DeliveryBody): Promise<boolean> {
+async function sendWithBackoff(env: Env, sub: Subscription, body: DeliveryBody): Promise<void> {
   // Standard Webhooks ties the signature to the message id, and the spec says an
   // event delivery is identified by its eventId while a control envelope uses
   // msg_<type>_<random>. The id is stable across retries, so the receiver can dedupe.
@@ -480,30 +446,23 @@ async function sendWithBackoff(env: Env, sub: Subscription, body: DeliveryBody):
     const active = await activeSubscription(env, sub);
 
     if (!active) {
-      return false;
+      return;
     }
 
     // oxlint-disable-next-line no-await-in-loop -- sign a fresh attempt after checking access
     const res = await post(env, active, msgId, body);
 
-    if (res && res.status >= 200 && res.status < 300) {
-      return true;
-    }
-
-    // 410 and 413 are the endpoint saying never to retry this delivery.
+    // 410 is the endpoint saying never to deliver again.
     if (res?.status === 410) {
       // oxlint-disable-next-line no-await-in-loop -- a gone callback cancels this subscription
       await removeSubscription(env, sub.id);
 
-      return false;
+      return;
     }
 
-    if (res?.status === 413) {
-      return false;
-    }
-
+    // Delivered, or refused for good. Only timeouts, rate limits and server errors are retried.
     if (res && res.status < 500 && res.status !== 408 && res.status !== 429) {
-      return false;
+      return;
     }
 
     if (attempt < MAX_ATTEMPTS) {
@@ -511,8 +470,6 @@ async function sendWithBackoff(env: Env, sub: Subscription, body: DeliveryBody):
       await sleep(RETRY_BASE_MS * 2 ** (attempt - 1));
     }
   }
-
-  return false;
 }
 
 /** One signed POST. The body is serialized once: the signature covers these exact bytes. */
@@ -522,7 +479,7 @@ async function post(
   msgId: string,
   body: DeliveryBody,
 ): Promise<PostResult> {
-  validateCallbackUrl(sub.callbackUrl);
+  validateCallbackUrl(sub.callback_url);
   const text = JSON.stringify(body);
 
   if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) {
@@ -535,9 +492,9 @@ async function post(
   const timestamp = Math.floor(Date.now() / 1000);
 
   try {
-    await checkCallbackDestination(env, sub.callbackUrl);
+    await checkCallbackDestination(env, sub.callback_url);
 
-    const res = await fetch(sub.callbackUrl, {
+    const res = await fetch(sub.callback_url, {
       method: "POST",
       // A redirect can point at an internal address that the subscribe-time check missed.
       // Callers treat a 3xx as undelivered. workerd rejects redirect: "error".
@@ -765,8 +722,8 @@ async function signatures(
 ): Promise<string> {
   const current = await sign(sub.secret, id, at, body);
 
-  return sub.previousSecret && sub.previousSecretUntil > Date.now()
-    ? `${current} ${await sign(sub.previousSecret, id, at, body)}`
+  return sub.previous_secret && sub.previous_secret_until > Date.now()
+    ? `${current} ${await sign(sub.previous_secret, id, at, body)}`
     : current;
 }
 
@@ -779,25 +736,25 @@ async function removeSubscription(env: Env, id: string): Promise<void> {
 async function activeSubscription(env: Env, sub: Subscription): Promise<Subscription | null> {
   const current = await env.DB.prepare("SELECT * FROM mcp_event_subscriptions WHERE id = ?")
     .bind(sub.id)
-    .first<SubscriptionRow>();
+    .first<Subscription>();
 
   if (!current || current.expires_at <= Date.now()) {
     return null;
   }
 
-  const owner = await ownedDiagram(env, sub.diagramId, sub.userId);
+  const owner = await ownedDiagram(env, sub.diagram_id, sub.user_id);
 
   const { eventAuthorizationActive } = await import("./oauth.ts");
 
   if (
     !owner ||
-    sub.keyHash !== (await sha256(sub.userId)) ||
-    !(await eventAuthorizationActive(env, sub.userId, sub.authorizationId, sub.resource))
+    sub.key_hash !== (await sha256(sub.user_id)) ||
+    !(await eventAuthorizationActive(env, sub.user_id, sub.authorization_id, sub.resource))
   ) {
     await removeSubscription(env, sub.id);
 
     return null;
   }
 
-  return rowToSubscription(current);
+  return current;
 }
