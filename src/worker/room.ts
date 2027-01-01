@@ -22,13 +22,12 @@ import type {
   MermaidParams,
   FocusViewParams,
 } from "../shared/protocol.ts";
-import { ROOM_CLOSE } from "../shared/protocol.ts";
+import { MAX_CANVAS_MESSAGE_BYTES, ROOM_CLOSE } from "../shared/protocol.ts";
 import { Scene, byIndex, graphView, type Author, type Op } from "../shared/scene.ts";
 import { deliverDiagramEvent, type DiagramEventData } from "./events.ts";
 import { patchSnapshotName } from "./patch-name.ts";
 import { copyFiles } from "./store.ts";
 import {
-  MAX_JSON_BYTES,
   MAX_SCENE_ELEMENTS,
   MAX_PATCH_OPS,
   ROOM_UPDATE_RATE,
@@ -499,7 +498,7 @@ export class DiagramRoom extends DurableObject<Env> {
 
     const text = isTextFrame(raw) ? raw : new TextDecoder().decode(raw);
 
-    if (new TextEncoder().encode(text).byteLength > MAX_JSON_BYTES) {
+    if (new TextEncoder().encode(text).byteLength > MAX_CANVAS_MESSAGE_BYTES) {
       ws.close(1009, "Message is too large");
 
       return;

@@ -23,12 +23,14 @@ import type { El } from "@/shared/protocol.ts";
 import { deliverDiagramEvent, resetVerificationCache } from "@/worker/events.ts";
 import { handleMcp } from "@/worker/mcp.ts";
 import { DiagramRoom } from "@/worker/room.ts";
-import { createDiagram, listDiagrams, diagramUrl } from "@/worker/store.ts";
+import worker from "@/worker/index.ts";
+import { createDiagram, listDiagrams, listTemplates, diagramUrl } from "@/worker/store.ts";
 import {
   makeEnv,
   makeRoom,
   makeRoomCtx,
   makeWs,
+  testCtx,
   testPrincipal,
   type TestEnv,
 } from "@test/helpers/fakes.ts";
@@ -1024,6 +1026,41 @@ it("binds a single-use editor ticket to its owner, board and live write grant", 
   const request = new Request(board.link, { headers: { cookie } });
   const access = requiredTestValue(await editorIdentity(request, env.env, board.id));
   expect(await activeSocket(env.env, board.id, access)).toBe(true);
+
+  // The embedded editor has no browser sign-in, so its own session must cover the Versions panel.
+  const saved = await worker.fetch(
+    new Request(`${origin}/api/d/${board.id}/template`, {
+      method: "POST",
+      headers: { cookie, origin, "content-type": "application/json" },
+      body: JSON.stringify({ name: "From the editor" }),
+    }),
+    env.env,
+    testCtx(),
+  );
+
+  expect(saved.status).toBe(200);
+  expect(await listTemplates(env.env, access.sub)).toContainEqual(
+    expect.objectContaining({ name: "From the editor" }),
+  );
   env.kv.values.clear();
   expect(await activeSocket(env.env, board.id, access)).toBe(false);
+});
+
+it("refuses agent geometry that a tab could never edit afterwards", async () => {
+  const board = await newDiagram();
+
+  for (const op of [
+    { op: "add_frame", name: "Backwards", width: -100 },
+    { op: "add_node", label: "Far away", place: { at: { x: 5_000_000, y: 0 } } },
+  ]) {
+    // oxlint-disable-next-line no-await-in-loop -- one board, one patch at a time
+    const reply = await rpc("tools/call", {
+      name: "apply_patch",
+      arguments: { diagram: board.link, ops: [op] },
+    });
+
+    expect(reply.error ?? reply.result?.isError).toBeTruthy();
+  }
+
+  expect(await requiredTestValue(env.rooms.get(board.id)).getRaw()).toEqual([]);
 });

@@ -83,6 +83,12 @@ const target = z
   .string()
   .describe("element id, unique label (case-insensitive), or a ref from this batch");
 
+// The room rejects a tab's edit to an element with a negative size or beyond ±1,000,000, so an
+// agent must not create one. These stay well inside that, leaving room for tidy and labels.
+const position = z.number().min(-500_000).max(500_000);
+
+const size = z.number().positive().max(100_000);
+
 const placement = z
   .object({
     right_of: target.optional(),
@@ -90,8 +96,8 @@ const placement = z
     below: target.optional(),
     above: target.optional(),
     near: target.optional().describe("first free side of this element"),
-    at: z.object({ x: z.number(), y: z.number() }).optional(),
-    gap: z.number().optional().describe("px, default 100"),
+    at: z.object({ x: position, y: position }).optional(),
+    gap: z.number().min(-10_000).max(10_000).optional().describe("px, default 100"),
   })
   .describe("where to put it; overlaps are nudged away automatically");
 
@@ -126,8 +132,8 @@ const opSchema = z.discriminatedUnion("op", [
       .describe("rectangle (default: services), ellipse (datastores/clients), diamond (decisions)"),
     color: color.optional(),
     text_color: textColor.optional(),
-    width: z.number().optional(),
-    height: z.number().optional(),
+    width: size.optional(),
+    height: size.optional(),
     place: placement.optional(),
     frame: target.optional().describe("frame to put the node in"),
   }),
@@ -150,8 +156,8 @@ const opSchema = z.discriminatedUnion("op", [
     // eslint-disable-next-line anti-slop/no-shape-in-symbol-names -- Public diagram wire key; renaming it would break existing clients.
     shape: z.enum(GEOMETRIES).optional(),
     dashed: z.boolean().optional(),
-    width: z.number().optional(),
-    height: z.number().optional(),
+    width: size.optional(),
+    height: size.optional(),
     move: placement.optional(),
     frame: target.nullable().optional().describe("move into this frame; null removes from frame"),
   }),
@@ -162,8 +168,8 @@ const opSchema = z.discriminatedUnion("op", [
     name: z.string().trim().min(1).max(120),
     contains: z.array(target).optional().describe("wrap these existing elements"),
     place: placement.optional(),
-    width: z.number().optional(),
-    height: z.number().optional(),
+    width: size.optional(),
+    height: size.optional(),
   }),
   z.object({
     op: z.literal("add_note"),

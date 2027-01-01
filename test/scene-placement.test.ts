@@ -161,6 +161,33 @@ describe("frames", () => {
     expect(a1.y - a0.y).toBe(f1.y - f0.y);
   });
 
+  it("a node moved beside something elsewhere leaves its old frame, which keeps its size", () => {
+    const s = build([
+      { op: "add_frame", ref: "a", name: "A", place: { at: { x: 0, y: 0 } } },
+      { op: "add_frame", ref: "b", name: "B", place: { at: { x: 2000, y: 0 } } },
+      { op: "add_node", ref: "mover", label: "Mover", frame: "a" },
+      { op: "add_node", ref: "inB", label: "In B", frame: "b" },
+      { op: "add_node", ref: "loose", label: "Loose", place: { at: { x: 0, y: 1500 } } },
+    ]);
+
+    const before = box(s, "a");
+    const frameOf = () => elementAttribute(s.resolve("mover"), "frameId");
+
+    s.apply([{ op: "update", target: "mover", move: { right_of: "inB" } }], "agent");
+    expect(frameOf()).toBe(s.resolve("b").id);
+    expect(box(s, "a")).toEqual(before);
+
+    const grown = box(s, "b");
+    s.apply([{ op: "update", target: "mover", move: { right_of: "loose" } }], "agent");
+    expect(frameOf()).toBeNull();
+    expect(box(s, "b")).toEqual(grown);
+
+    // Beside a frame is not inside it.
+    s.apply([{ op: "update", target: "mover", move: { left_of: "a" } }], "agent");
+    expect(frameOf()).toBeNull();
+    expect(box(s, "a")).toEqual(before);
+  });
+
   it("pulls nodes inside when assigned to a frame from outside", () => {
     const s = build([
       {

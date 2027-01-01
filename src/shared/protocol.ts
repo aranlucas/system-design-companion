@@ -80,6 +80,9 @@ export interface MermaidResult {
 
 export const AGENT_STROKE = "#6741d9";
 
+/** Largest WebSocket message the room reads from a tab, in bytes. */
+export const MAX_CANVAS_MESSAGE_BYTES = 1024 * 1024;
+
 /** Longest error a tab may send back in an `rpc_result`. */
 export const MAX_RPC_ERROR_LENGTH = 1000;
 

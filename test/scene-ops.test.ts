@@ -293,6 +293,18 @@ describe("update / remove", () => {
     expect(g.edges ?? []).toHaveLength(0);
   });
 
+  it("removing a note cascades to its arrows", () => {
+    const s = fresh();
+    applyOk(s, [
+      { op: "add_note", ref: "n", text: "Why?" },
+      { op: "add_node", ref: "b", label: "B" },
+      { op: "connect", from: "n", to: "b" },
+      { op: "remove", target: "n" },
+    ]);
+    expect(graph(s).edges ?? []).toHaveLength(0);
+    expect(s.live().some((e) => e.type === "arrow")).toBe(false);
+  });
+
   it("removing a frame releases its children", () => {
     const s = fresh();
     applyOk(s, [
