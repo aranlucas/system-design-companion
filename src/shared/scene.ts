@@ -458,6 +458,10 @@ function distToBox(p: Pt, b: Box): number {
   );
 }
 
+/** The element a placement is relative to, if any. */
+const anchorOf = (place: Placement | undefined) =>
+  place?.right_of ?? place?.left_of ?? place?.below ?? place?.above ?? place?.near;
+
 const isBoundArrow = (e: El | undefined) =>
   e?.type === "arrow" &&
   Boolean(elementAttribute(e, "startBinding") ?? elementAttribute(e, "endBinding"));
@@ -495,6 +499,16 @@ export class Scene {
   /** The element an arrow's end is bound to, if any. */
   private boundTo(arrow: El, side: "startBinding" | "endBinding"): El | undefined {
     return this.findElement(elementAttribute(arrow, side)?.elementId);
+  }
+
+  /**
+   * The live element an arrow's end connects to. A hand-drawn arrow binds to whichever piece of
+   * an icon it lands on, and that piece stands for the whole component.
+   */
+  private connectedTo(arrow: El, side: "startBinding" | "endBinding"): El | undefined {
+    const bound = this.boundTo(arrow, side);
+
+    return bound && !bound.isDeleted ? this.owner(bound) : undefined;
   }
 
   // ---------- basics ----------
@@ -1010,7 +1024,7 @@ export class Scene {
       return this.frameOf(explicit);
     }
 
-    const anchor = place?.right_of ?? place?.left_of ?? place?.below ?? place?.above ?? place?.near;
+    const anchor = anchorOf(place);
 
     if (!anchor) {
       return null;
@@ -1176,8 +1190,10 @@ export class Scene {
     return this.live().filter(
       (e) =>
         (e.type === "arrow" || e.type === "line") &&
-        (elementAttribute(e, "startBinding")?.elementId === id ||
-          elementAttribute(e, "endBinding")?.elementId === id),
+        (["startBinding", "endBinding"] as const).some(
+          (side) =>
+            elementAttribute(e, side)?.elementId === id || this.connectedTo(e, side)?.id === id,
+        ),
     );
   }
 
@@ -1820,13 +1836,13 @@ export class Scene {
   }
 
   disconnect(o: DisconnectOp): number {
-    const a = this.resolve(o.from);
-    const b = this.resolve(o.to);
+    const a = this.owner(this.resolve(o.from));
+    const b = this.owner(this.resolve(o.to));
 
     const between = this.arrowsBoundTo(a.id).filter((e) => {
       const ends = new Set([
-        elementAttribute(e, "startBinding")?.elementId,
-        elementAttribute(e, "endBinding")?.elementId,
+        this.connectedTo(e, "startBinding")?.id,
+        this.connectedTo(e, "endBinding")?.id,
       ]);
 
       return ends.has(a.id) && ends.has(b.id);
@@ -1947,6 +1963,15 @@ export class Scene {
       }
     }
 
+    const beside = anchorOf(o.move);
+
+    // Moved next to something in another frame, or outside them all: it belongs there now.
+    // Left in its old frame, that frame would stretch across the board to reach it.
+    if (beside && o.frame === undefined && el.type !== "frame") {
+      const frameId = elementAttribute(this.resolve(beside), "frameId");
+      this.setFrame(el, this.findElement(frameId) ?? null);
+    }
+
     if (o.move || o.width || o.height) {
       const w = o.width ?? el.width;
       const h = o.height ?? el.height;
@@ -1980,10 +2005,8 @@ export class Scene {
   remove(o: RemoveOp) {
     const el = this.resolve(o.target);
 
-    if (this.isNode(el)) {
-      for (const a of this.arrowsBoundTo(el.id)) {
-        this.deleteEl(a);
-      }
+    for (const a of this.arrowsBoundTo(el.id)) {
+      this.deleteEl(a);
     }
 
     this.deleteEl(el);
@@ -2724,8 +2747,8 @@ export class Scene {
 
       const pts = elementPoints(e);
 
-      let from = this.boundTo(e, "startBinding");
-      let to = this.boundTo(e, "endBinding");
+      let from = this.connectedTo(e, "startBinding");
+      let to = this.connectedTo(e, "endBinding");
 
       let inferred = false;
 

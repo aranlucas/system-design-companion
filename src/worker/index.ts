@@ -44,7 +44,12 @@ import {
 
 export { DiagramRoom } from "./room.ts";
 
-type DiagramVariables = { diagram: DiagramRow; room: ReturnType<typeof room> };
+type DiagramVariables = {
+  diagram: DiagramRow;
+  /** The signed-in owner, from the browser session or an embedded editor session. */
+  userId: string;
+  room: ReturnType<typeof room>;
+};
 
 type WorkerEnv = { Bindings: Env; Variables: DiagramVariables };
 
@@ -165,11 +170,8 @@ const authorizeDiagram: MiddlewareHandler<WorkerEnv> = async (c, next) => {
   const id = requiredValue(c.req.param("id"), 'c.req.param("id")');
   const embed = await editorIdentity(c.req.raw, c.env, id);
 
-  const diagram = await ownedDiagram(
-    c.env,
-    id,
-    embed?.sub ?? (await requireBrowserUser(c.req.raw, c.env)),
-  );
+  const userId = embed?.sub ?? (await requireBrowserUser(c.req.raw, c.env));
+  const diagram = await ownedDiagram(c.env, id, userId);
 
   if (!diagram) {
     return c.json({ error: "invalid link" }, 403);
@@ -181,6 +183,7 @@ const authorizeDiagram: MiddlewareHandler<WorkerEnv> = async (c, next) => {
 
   c.header("Cache-Control", "no-store");
   c.set("diagram", diagram);
+  c.set("userId", userId);
   c.set("room", room(c.env, id));
   await next();
 
@@ -256,9 +259,8 @@ diagrams.post("/tidy", zValidator("json", tidyBody), async (c) => {
 
 diagrams.post("/template", zValidator("json", templateBody), async (c) => {
   const { name, description } = c.req.valid("json");
-  const userId = await requireBrowserUser(c.req.raw, c.env);
 
-  return c.json(await saveAsTemplate(c.env, c.var.diagram.id, name, description, userId));
+  return c.json(await saveAsTemplate(c.env, c.var.diagram.id, name, description, c.var.userId));
 });
 
 app.route("/api/d/:id{[A-Za-z0-9_-]+}", diagrams);

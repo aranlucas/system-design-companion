@@ -298,6 +298,12 @@ function drawPrimitive(
       return e.roundness
         ? rc.path(roundedRectPath(x, y, w, h, cornerRadius(e)), o)
         : rc.rectangle(x, y, w, h, o);
+    case "stickynote":
+      return rc.path(roundedRectPath(x, y, w, h, Math.min(8, w / 2, h / 2)), {
+        ...o,
+        stroke: "none",
+        fillStyle: "solid",
+      });
     case "ellipse":
       return rc.ellipse(x + w / 2, y + h / 2, w, h, o);
     case "diamond":

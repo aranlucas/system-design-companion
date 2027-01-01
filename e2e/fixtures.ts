@@ -1,5 +1,6 @@
 import { test as base } from "@e2e-dev/web";
 import { z } from "zod";
+import { MAX_CANVAS_MESSAGE_BYTES } from "../src/shared/protocol.ts";
 import { storedElementsSchema } from "../src/shared/schemas.ts";
 import { live } from "./web-engine.ts";
 
@@ -100,6 +101,10 @@ export const test = base.extend<WorkspaceFixtures>({
           }),
         );
         socket.onMessage((message) => {
+          if (Buffer.byteLength(message) > MAX_CANVAS_MESSAGE_BYTES) {
+            return socket.close({ code: 1009, reason: "Message is too large" });
+          }
+
           const parsed = roomUpdateSchema.safeParse(JSON.parse(String(message)));
 
           if (!parsed.success) {

@@ -1,6 +1,7 @@
 import { requiredTestValue } from "@test/helpers/required-test-value.ts";
 // Read model: graph(), graphView(), selection, inferred edges, sketches.
 import { describe, expect, it } from "vitest";
+import { elementAttribute } from "@/shared/element-attributes.ts";
 import type { El, Point } from "@/shared/protocol.ts";
 import { Scene, graphView, type Op } from "@/shared/scene.ts";
 
@@ -92,6 +93,33 @@ function build(ops: Op[]): Scene {
   return s;
 }
 
+/** An icon component with an arrow drawn onto it by hand. */
+function withArrow() {
+  const s = build([
+    { op: "add_node", label: "API" },
+    { op: "add_node", kind: "sql_db", label: "Orders" },
+  ]);
+
+  const api = s.resolve("API");
+
+  // Excalidraw binds a hand-drawn arrow to the topmost shape under it: the artwork.
+  const piece = requiredTestValue(
+    s.live().find((e) => elementAttribute(e, "customData")?.componentPart && e.type === "ellipse"),
+  );
+
+  return new Scene([
+    ...s.live(),
+    {
+      ...arrow("drawn", api.x + api.width, api.y, [
+        [0, 0],
+        [100, 0],
+      ]),
+      startBinding: { elementId: api.id, fixedPoint: [1, 0.5], mode: "orbit" },
+      endBinding: { elementId: piece.id, fixedPoint: [0.5, 1], mode: "orbit" },
+    },
+  ]);
+}
+
 describe("graph()", () => {
   it("returns an empty object for an empty scene", () => {
     expect(view(new Scene([]))).toEqual({});
@@ -169,6 +197,19 @@ describe("graph()", () => {
       to: "Beta",
       inferred: true,
     });
+  });
+
+  it("treats an arrow drawn onto a piece of an icon as connected to the component", () => {
+    expect(view(withArrow()).edges).toMatchObject([{ from: "API", to: "Orders" }]);
+
+    for (const op of [
+      { op: "disconnect", from: "API", to: "Orders" },
+      { op: "remove", target: "Orders" },
+    ] satisfies Op[]) {
+      const s = withArrow();
+      expect(s.apply([op], "agent")).toMatchObject([{ ok: true }]);
+      expect(s.live().some((e) => e.type === "arrow")).toBe(false);
+    }
   });
 
   it("reports stray arrows and freedraw as sketches", () => {

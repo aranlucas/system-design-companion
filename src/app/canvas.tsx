@@ -46,6 +46,8 @@ interface SharePanelProps {
   link: string;
   copy: (text: string, what: string) => Promise<void>;
   onName: () => void;
+  /** Set when embedded, where the home page has no sign-in and the host shows the library. */
+  openAllDiagrams: (() => void) | undefined;
 }
 
 interface RenamePanelProps {
@@ -448,7 +450,7 @@ export function Canvas({ id }: CanvasProps) {
               icon: libraryIcon,
               perform: () => open("library"),
             },
-            { label: "All diagrams", category: "Links", perform: () => location.assign("/") },
+            { label: "All diagrams", category: "Links", perform: openAllDiagrams },
           ]}
         />
         {/* Mounted after the room's first sync so it never flashes over a non-empty board. */}
@@ -551,7 +553,12 @@ export function Canvas({ id }: CanvasProps) {
             <VersionsPanel id={id} flash={flash} />
           </Sidebar.Tab>
           <Sidebar.Tab tab="share">
-            <SharePanel link={shareLink} copy={copy} onName={() => sendPresence(true)} />
+            <SharePanel
+              link={shareLink}
+              copy={copy}
+              onName={() => sendPresence(true)}
+              openAllDiagrams={embeddedOrigin ? openAllDiagrams : undefined}
+            />
           </Sidebar.Tab>
         </DefaultSidebar>
       </Excalidraw>
@@ -559,7 +566,7 @@ export function Canvas({ id }: CanvasProps) {
   );
 }
 
-function SharePanel({ link, copy, onName }: SharePanelProps) {
+function SharePanel({ link, copy, onName, openAllDiagrams }: SharePanelProps) {
   const [me, setMe] = useState(displayName);
 
   return (
@@ -606,7 +613,13 @@ function SharePanel({ link, copy, onName }: SharePanelProps) {
         </button>
       </div>
       <p className="muted">
-        <a href="/">All diagrams →</a>
+        {openAllDiagrams ? (
+          <button type="button" onClick={openAllDiagrams}>
+            All diagrams
+          </button>
+        ) : (
+          <a href="/">All diagrams →</a>
+        )}
       </p>
     </div>
   );
@@ -824,7 +837,11 @@ function VersionsPanel({ id, flash }: VersionsPanelProps) {
               <span className="snap-name">{s.name}</span>
               <span className="muted">
                 <span className={`tag ${s.kind}`}>{s.kind}</span>{" "}
-                {new Date(s.createdAt).toLocaleTimeString()} · {s.elements} el
+                {new Date(s.createdAt).toLocaleString(undefined, {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                })}{" "}
+                · {s.elements} el
               </span>
             </span>
             <button

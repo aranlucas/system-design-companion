@@ -30,6 +30,7 @@ import { downloadCopy } from "./download-copy.ts";
 import { displayName, remember } from "./local.ts";
 import { getJson } from "./queries.ts";
 import { isCreatedDiagram } from "./validation.ts";
+import { updateMessages } from "./update-messages.ts";
 import { useCanvasFiles } from "./canvas-files.ts";
 import { useCanvasRpc, socketId } from "./canvas-rpc.ts";
 import useWebSocket from "partysocket/use-ws";
@@ -53,6 +54,9 @@ function finalCloseMessage(reason: string) {
     ? "Your access to this diagram needs a new sign-in. Sign in from your diagrams, then open it again."
     : "This diagram is no longer available. Return to your diagrams.";
 }
+
+/** Shortest wait between messages carrying local changes, within the room's update allowance. */
+const SEND_INTERVAL_MS = 60;
 
 type ElementSignature = { version: number; versionNonce: number };
 
@@ -165,6 +169,7 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
   /** The room's full state has arrived on this connection, so `synced` describes it. */
   const ready = useRef(false);
   const pendingSend = useRef<number | null>(null);
+  const sendDelay = useRef(SEND_INTERVAL_MS);
   const lastPresence = useRef("");
   const lastPointer = useRef(0);
   const offline = useRef(false);
@@ -457,14 +462,19 @@ export function useCanvasRoom(id: string, flash: (message: string) => void) {
 
     markSynced(changed);
 
-    if (changed.length) {
+    const messages = updateMessages(changed);
+
+    for (const message of messages) {
       unconfirmed.current++;
-      send({ type: "update", elements: changed, confirm: true });
+      ws.current.send(message);
     }
+
+    // Dragging a large board takes several messages a flush; the room counts each one.
+    sendDelay.current = SEND_INTERVAL_MS * Math.max(1, messages.length);
   };
 
   const scheduleSend = () => {
-    pendingSend.current ??= window.setTimeout(flush, 60);
+    pendingSend.current ??= window.setTimeout(flush, sendDelay.current);
   };
 
   useEffect(() => {
